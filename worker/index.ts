@@ -1,3 +1,4 @@
+import {protectedApi} from './access';
 import {auth, type AuthDB} from './auth';
 interface Env {AUTH_ENABLED?:string; DB: AuthDB; ASSETS:{fetch(request:Request):Promise<Response>}}
 const json=(body:unknown,status=200,extra:Record<string,string>={})=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra}});
@@ -8,6 +9,7 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
  if(path!=='/api'&&!path.startsWith('/api/'))return env.ASSETS.fetch(request);
  try{
  if(path.startsWith('/api/auth/'))return await auth(request,env.DB,path,env.AUTH_ENABLED==='true');
+ if(/^\/api\/(account|admin|supplier)(\/|$)/.test(path))return await protectedApi(request,env.DB,path,env.AUTH_ENABLED==='true');
  if(request.method!=='GET')return json({error:'Method not allowed'},405,{'Allow':'GET'});
  if(path==='/api/health'){const result=await env.DB.prepare("SELECT COUNT(*) AS n FROM roles WHERE id IN ('customer','admin','supplier')").first<{n:number}>();return result?.n===3?json({status:'ok',database:'ready',commerce:'disabled'}):json({status:'unavailable'},503);}
  if(path==='/api/categories'){const result=await env.DB.prepare("SELECT id,slug,name,description,parent_id FROM categories WHERE active=1 ORDER BY name,id LIMIT 200").all();return json({data:result.results});}
