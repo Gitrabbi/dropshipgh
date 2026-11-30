@@ -19,6 +19,13 @@
     "vite": "6.3.6",
     "tailwindcss": "4.1.13",
     "@tailwindcss/vite": "4.1.13",
-    "wrangler": "4.34.0"
+    "wrangler": "4.34.0",
+    "rollup": "4.59.0"
+  },
+  "engines": {
+    "node": "22.x"
+  },
+  "overrides": {
+    "rollup": "4.59.0"
   }
 }
