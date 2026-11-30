@@ -1,0 +1,5 @@
+# P3.4 — Role-based access control
+
+Guest: public catalogue. Customer: own account and verified-email own orders. Supplier: own account and verified-email supplier access probe (no management yet). Administrator: own account and verified-email read-only platform counts. Roles are looked up server-side on every protected request; role values in client input are ignored. Suspended users and expired sessions are denied. No role mutation endpoint or administrator bootstrap is exposed. Privileged permissions require verified email. Public account activation remains disabled; do not enable AUTH_ENABLED before email verification, recovery and security review. Supplier ownership mapping and admin write permissions are future work. Tests use isolated SQLite fixtures, never production user role assignments.
+
+GET /api/account/access, /api/account/orders, /api/supplier/access, /api/admin/overview. While disabled these return 503; when enabled guests receive 401 and unauthorized users 403. No new migration or Cloudflare settings required. Dashboard UI follows in P3.5.
