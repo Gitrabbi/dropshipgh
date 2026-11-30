@@ -3,6 +3,20 @@
   "compatibility_date": "2026-11-29",
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "single-page-application"
-  }
+    "not_found_handling": "single-page-application",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/api",
+      "/api/*"
+    ]
+  },
+  "main": "worker/index.ts",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "dropshipgh-db",
+      "database_id": "b2b83c0a-1a33-494d-97dd-2fb40d7f0987",
+      "migrations_dir": "migrations"
+    }
+  ]
 }
