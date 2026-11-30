@@ -1,4 +1,4 @@
-export interface AuthStatement {bind(...values:(string|number|null)[]):AuthStatement;first<T=Record<string,unknown>>():Promise<T|null>;run():Promise<unknown>}
+export interface AuthStatement {bind(...values:(string|number|null)[]):AuthStatement;first<T=Record<string,unknown>>():Promise<T|null>;run():Promise<unknown>;all<T=Record<string,unknown>>():Promise<{results:T[]}>}
 export interface AuthDB {prepare(sql:string):AuthStatement;batch(statements:AuthStatement[]):Promise<unknown>}
 const encoder=new TextEncoder();
 const hex=(b:ArrayBuffer|Uint8Array)=>Array.from(b instanceof Uint8Array?b:new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');

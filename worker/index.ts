@@ -1,6 +1,5 @@
 import {auth, type AuthDB} from './auth';
-interface Statement {bind(...values:(string|number|null)[]):Statement;all<T=Record<string,unknown>>():Promise<{results:T[]}>;first<T=Record<string,unknown>>():Promise<T|null>}
-interface Env {AUTH_ENABLED?:string; DB: AuthDB & {prepare(sql:string):Statement}; ASSETS:{fetch(request:Request):Promise<Response>}}
+interface Env {AUTH_ENABLED?:string; DB: AuthDB; ASSETS:{fetch(request:Request):Promise<Response>}}
 const json=(body:unknown,status=200,extra:Record<string,string>={})=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra}});
 const eligible="p.status='active' AND c.active=1 AND v.active=1 AND o.status='active' AND o.verified_at IS NOT NULL AND s.verification_status='verified'";
 const joins=" FROM products p JOIN categories c ON c.id=p.category_id JOIN product_variants v ON v.product_id=p.id JOIN supplier_offers o ON o.variant_id=v.id JOIN suppliers s ON s.id=o.supplier_id ";
