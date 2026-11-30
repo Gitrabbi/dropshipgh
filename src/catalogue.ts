@@ -137,7 +137,21 @@ export const products:Product[] = [
   }
 ];
 export function formatPrice(pesewas:number):string {return new Intl.NumberFormat('en-GH',{style:'currency',currency:'GHS',currencyDisplay:'symbol'}).format(pesewas/100);}
-export function filterProducts(categoryId:string,query:string):Product[] {
- const term=query.trim().toLowerCase();
- return products.filter(p=>(!categoryId||p.categoryId===categoryId)&&(!term||[p.name,p.description,categories.find(c=>c.id===p.categoryId)?.name].join(' ').toLowerCase().includes(term)));
+export type SortOrder='relevance'|'price-asc'|'price-desc'|'name-asc'|'name-desc';
+export interface SearchOptions { minPesewas?:number; maxPesewas?:number; sort?:SortOrder }
+function normalize(s:string){return s.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();}
+export function filterProducts(categoryId:string,query:string,options:SearchOptions={}):Product[] {
+ const terms=normalize(query).split(' ').filter(Boolean);
+ const rows=products.filter(p=>{
+  const category=categories.find(c=>c.id===p.categoryId);
+  const haystack=normalize([p.name,p.id,p.description,category?.name,category?.description].join(' '));
+  return (!categoryId||p.categoryId===categoryId)&&terms.every(t=>haystack.includes(t))&&(options.minPesewas===undefined||p.pricePesewas>=options.minPesewas)&&(options.maxPesewas===undefined||p.pricePesewas<=options.maxPesewas);
+ });
+ const score=(p:Product)=>terms.reduce((n,t)=>n+(normalize(p.name).includes(t)?3:1),0);
+ return rows.sort((a,b)=>{switch(options.sort){case 'price-asc':return a.pricePesewas-b.pricePesewas;case 'price-desc':return b.pricePesewas-a.pricePesewas;case 'name-asc':return a.name.localeCompare(b.name);case 'name-desc':return b.name.localeCompare(a.name);default:return score(b)-score(a);}});
+}
+export function parseBudget(value:string):number|undefined {
+ if(!value.trim())return undefined;
+ const number=Number(value);
+ return Number.isFinite(number)&&number>=0&&Number.isSafeInteger(Math.round(number*100))?Math.round(number*100):undefined;
 }
