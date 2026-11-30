@@ -5,7 +5,38 @@ import {readFileSync} from 'node:fs';
 import worker from '../.test-build/worker/index.js';
 const origin='https://example.test';
 function fixture(){const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');for(const file of ['0001_foundation.sql','0002_authentication.sql'])db.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
-const binding={prepare(sql){const stmt=db.prepare(sql);let args=[];const w={bind(...values){args=values;return w;},async first(){return stmt.get(...args)||null;},async run(){return stmt.run(...args);},execute(){return stmt.run(...args);}};return w;},async batch(stmts){db.exec('BEGIN');try{const result=stmts.map(s=>s.execute());db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}};return {db,env:{DB:binding}};}
+const binding={prepare(sql){const stmt=db.prepare(sql);let args=[];const w={bind(...values){args=values;return w;},async first(){return stmt.get(...args)||null;},async all(){return {results:stmt.all(...args)};},async run(){return stmt.run(...args);},execute(){return stmt.run(...args);}};return w;},async batch(stmts){db.exec('BEGIN');try{const result=stmts.map(s=>s.execute());db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}};return {db,env:{DB:binding}};}
 function req(env,path,data,cookie='',site=origin){return worker.default.fetch(new Request(origin+'/api/auth/'+path,{method:data===undefined?'GET':'POST',headers:{Origin:site,'Content-Type':'application/json',Cookie:cookie},...(data===undefined?{}:{body:JSON.stringify(data)})}),env);}
 test('auth is disabled by default and rejects cross-origin writes',async()=>{const {db,env}=fixture();try{assert.equal((await req(env,'register',{})).status,503);assert.equal((await req(env,'logout',{},'','https://other.test')).status,403);assert.deepEqual(await (await req(env,'me')).json(),{user:null,registration_enabled:false});}finally{db.close();}});
 test('gated test registration, login, session and logout',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';try{const data={name:'Test',email:'test@example.test',password:'A test password 123'};const registered=await req(env,'register',data);assert.equal(registered.status,201);const header=registered.headers.get('set-cookie');assert.match(header,/HttpOnly/);assert.match(header,/Secure/);const cookie=header.split(';')[0];assert.equal((await (await req(env,'me',undefined,cookie)).json()).user.email,data.email);assert.equal(db.prepare('SELECT role_id FROM user_roles').get().role_id,'customer');assert.notEqual(db.prepare('SELECT password_hash FROM auth_credentials').get().password_hash,data.password);assert.equal((await req(env,'login',{...data,password:'wrong password 123'})).status,401);assert.equal((await req(env,'login',data)).status,200);assert.equal((await req(env,'logout',{},cookie)).status,200);assert.equal((await (await req(env,'me',undefined,cookie)).json()).user,null);}finally{db.close();}});
+
+test('role checks deny guest, unverified users and unauthorized customers; revocation takes effect',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';try{
+ const get=(path,cookie='')=>worker.default.fetch(new Request(origin+path,{headers:{Cookie:cookie}}),env);
+ assert.equal((await get('/api/admin/overview')).status,401);
+ const registered=await req(env,'register',{name:'Test',email:'roles@example.test',password:'A test password 123',role:'admin'});assert.equal(registered.status,201);const cookie=registered.headers.get('set-cookie').split(';')[0];
+ const id=db.prepare('SELECT id FROM user_profiles').get().id;
+ assert.deepEqual((await (await get('/api/account/access',cookie)).json()).roles,['customer']);
+ assert.equal((await get('/api/account/orders',cookie)).status,403);
+ assert.equal((await get('/api/admin/overview',cookie)).status,403);
+ db.prepare("UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP WHERE user_id=?").run(id);
+ assert.equal((await get('/api/account/orders',cookie)).status,200);
+ assert.equal((await get('/api/admin/overview',cookie)).status,403);
+ assert.equal((await get('/api/supplier/access',cookie)).status,403);
+ db.prepare("INSERT INTO user_roles VALUES (?,'admin')").run(id);
+ assert.equal((await get('/api/admin/overview',cookie)).status,200);
+ db.prepare("DELETE FROM user_roles WHERE user_id=? AND role_id='admin'").run(id);
+ assert.equal((await get('/api/admin/overview',cookie)).status,403);
+ db.prepare("INSERT INTO user_roles VALUES (?,'supplier')").run(id);
+ assert.equal((await get('/api/supplier/access',cookie)).status,200);
+ db.prepare("UPDATE user_profiles SET status='suspended' WHERE id=?").run(id);
+ assert.equal((await get('/api/account/access',cookie)).status,401);
+}finally{db.close();}});
+test('customer orders are scoped to session identity',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';try{
+ const registered=await req(env,'register',{name:'Test',email:'own@example.test',password:'A test password 123'});const cookie=registered.headers.get('set-cookie').split(';')[0];
+ const id=db.prepare('SELECT id FROM user_profiles').get().id;
+ db.prepare("UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP WHERE user_id=?").run(id);
+ db.exec("INSERT INTO user_profiles(id,auth_subject) VALUES ('other','other'); INSERT INTO orders(id,customer_id) VALUES ('other-order','other');");
+ db.prepare("INSERT INTO orders(id,customer_id) VALUES ('own-order',?)").run(id);
+ const response=await worker.default.fetch(new Request(origin+'/api/account/orders?customer_id=other',{headers:{Cookie:cookie}}),env);
+ assert.equal(response.status,200);assert.deepEqual((await response.json()).data.map(x=>x.id),['own-order']);
+}finally{db.close();}});
