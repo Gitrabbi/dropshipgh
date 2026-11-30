@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "deploy": "npm run build && wrangler deploy"
+    "deploy": "npm run build && wrangler deploy",
+    "test": "tsc --target ES2022 --module commonjs --skipLibCheck --outDir .test-build src/catalogue.ts src/sourcing.ts src/product-details.ts && node -e \"require('node:fs').writeFileSync('.test-build/package.json',JSON.stringify({type:'commonjs'}))\" && node --test tests/*.test.mjs"
   },
   "dependencies": {
     "react": "19.1.1",
