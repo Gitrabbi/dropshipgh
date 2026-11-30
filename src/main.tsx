@@ -1,3 +1,4 @@
+import {AdminPage} from './AdminPage';
 import { StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
@@ -48,4 +49,4 @@ const root=document.getElementById('root'); if(!root) throw new Error('Missing r
 const productRoute=window.location.pathname.match(/^\/product\/([^/]+)\/?$/);
 const basketRoute=window.location.pathname.replace(/\/$/,'');
 const secondary=basketRoute==='/account'||productRoute||basketRoute==='/cart'||basketRoute==='/wishlist';
-createRoot(root).render(<StrictMode><BasketProvider>{secondary?<><header className="detail-header"><a className="brand" href="/">DropShip<span>GH</span></a><BasketLinks/><a className="account-link" href="/account">My account</a><a href="/#catalogue">Browse catalogue</a></header>{basketRoute==='/account'?<AccountPage/>:productRoute?<ProductPage id={productRoute[1]}/>:<BasketPage wishlist={basketRoute==='/wishlist'}/>}<footer><p>DropShipGH · Development preview · No live orders or payments</p></footer></>:<App/>}</BasketProvider></StrictMode>);
+createRoot(root).render(<StrictMode><BasketProvider>{basketRoute==='/admin'?<AdminPage/>:secondary?<><header className="detail-header"><a className="brand" href="/">DropShip<span>GH</span></a><BasketLinks/><a className="account-link" href="/account">My account</a><a href="/#catalogue">Browse catalogue</a></header>{basketRoute==='/account'?<AccountPage/>:productRoute?<ProductPage id={productRoute[1]}/>:<BasketPage wishlist={basketRoute==='/wishlist'}/>}<footer><p>DropShipGH · Development preview · No live orders or payments</p></footer></>:<App/>}</BasketProvider></StrictMode>);
