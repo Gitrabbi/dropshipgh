@@ -27,8 +27,22 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  }
  if(path==='/api/admin/overview'){
  if(!permitted(p,'admin:overview'))return json({error:'Forbidden'},403);
- const counts=await db.prepare("SELECT (SELECT count(*) FROM products) AS products,(SELECT count(*) FROM categories) AS categories,(SELECT count(*) FROM suppliers) AS suppliers,(SELECT count(*) FROM supplier_offers) AS offers,(SELECT count(*) FROM user_profiles) AS users,(SELECT count(*) FROM orders) AS orders").first();
- return json({data:counts,commerce:'disabled'});
+ const counts=await db.prepare("SELECT (SELECT count(*) FROM products) AS products,(SELECT count(*) FROM categories) AS categories,(SELECT count(*) FROM suppliers) AS suppliers,(SELECT count(*) FROM supplier_offers) AS offers,(SELECT count(*) FROM user_profiles) AS users,(SELECT count(*) FROM orders) AS orders,(SELECT count(*) FROM products WHERE status='draft') AS draft_products,(SELECT count(*) FROM products WHERE status='active') AS active_products,(SELECT count(*) FROM categories WHERE active=1) AS active_categories,(SELECT count(*) FROM suppliers WHERE verification_status='verified') AS verified_suppliers,(SELECT count(*) FROM suppliers WHERE verification_status='pending') AS pending_suppliers,(SELECT count(*) FROM supplier_offers WHERE status='active') AS active_offers,(SELECT count(*) FROM user_profiles WHERE status='active') AS active_users,(SELECT count(*) FROM orders WHERE status='draft') AS draft_orders").first();
+ return json({data:counts,commerce:'disabled',database:'ready',generated_at:new Date().toISOString()});
+ }
+ const sections:Record<string,string>={
+ '/api/admin/products':"SELECT p.id,p.name,p.slug,p.status,c.name AS category FROM products p JOIN categories c ON c.id=p.category_id ORDER BY p.name,p.id",
+ '/api/admin/categories':"SELECT id,name,slug,active,parent_id FROM categories ORDER BY name,id",
+ '/api/admin/suppliers':"SELECT id,name,country_code,verification_status FROM suppliers ORDER BY name,id",
+ '/api/admin/offers':"SELECT o.id,p.name AS product,v.label AS variant,s.name AS supplier,o.source_region,o.price_pesewas,o.stock_status,o.status FROM supplier_offers o JOIN suppliers s ON s.id=o.supplier_id JOIN product_variants v ON v.id=o.variant_id JOIN products p ON p.id=v.product_id ORDER BY p.name,o.id"
+ };
+ if(Object.hasOwn(sections,path)){
+ if(!permitted(p,'admin:overview'))return json({error:'Forbidden'},403);
+ const params=new URL(request.url).searchParams,raw=params.get('offset')||'0';
+ if(!/^\d+$/.test(raw)||Number(raw)>100000)return json({error:'Invalid pagination'},400);
+ const offset=Number(raw),limit=25;
+ const rows=await db.prepare(sections[path]+' LIMIT ? OFFSET ?').bind(limit+1,offset).all();
+ return json({data:rows.results.slice(0,limit),pagination:{offset,limit,has_more:rows.results.length>limit}});
  }
  return json({error:'Not found'},404);
 }
