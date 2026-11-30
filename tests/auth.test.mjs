@@ -40,3 +40,20 @@ test('customer orders are scoped to session identity',async()=>{const {db,env}=f
  const response=await worker.default.fetch(new Request(origin+'/api/account/orders?customer_id=other',{headers:{Cookie:cookie}}),env);
  assert.equal(response.status,200);assert.deepEqual((await response.json()).data.map(x=>x.id),['own-order']);
 }finally{db.close();}});
+
+test('admin registers require verified administrator and use paginated real data',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';try{
+ const get=(path,cookie='')=>worker.default.fetch(new Request(origin+path,{headers:{Cookie:cookie}}),env);
+ assert.equal((await get('/api/admin/products')).status,401);
+ const registered=await req(env,'register',{name:'Test',email:'dashboard@example.test',password:'A test password 123'});assert.equal(registered.status,201);const cookie=registered.headers.get('set-cookie').split(';')[0];
+ const id=db.prepare('SELECT id FROM user_profiles').get().id;
+ db.prepare("UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP WHERE user_id=?").run(id);
+ assert.equal((await get('/api/admin/products',cookie)).status,403);
+ db.prepare("INSERT INTO user_roles VALUES (?,'admin')").run(id);
+ db.exec("INSERT INTO categories(id,slug,name) VALUES ('c','category','Category'); INSERT INTO products(id,category_id,slug,name) VALUES ('p','c','product','Product');");
+ const overview=await (await get('/api/admin/overview',cookie)).json();assert.equal(overview.data.products,1);assert.equal(overview.data.draft_products,1);
+ const products=await (await get('/api/admin/products',cookie)).json();assert.equal(products.data[0].name,'Product');assert.equal(products.pagination.has_more,false);
+ assert.equal((await get('/api/admin/products?offset=-1',cookie)).status,400);
+ assert.equal((await get('/api/admin/suppliers',cookie)).status,200);
+ db.prepare("DELETE FROM user_roles WHERE user_id=? AND role_id='admin'").run(id);
+ assert.equal((await get('/api/admin/products',cookie)).status,403);
+}finally{db.close();}});
