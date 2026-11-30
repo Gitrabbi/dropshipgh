@@ -1,3 +1,4 @@
+import { getSourcing, type SourceRegion, type DeliverySpeed } from './sourcing';
 export interface Category { id:string; name:string; icon:string; description:string }
 export interface Product { id:string; name:string; categoryId:string; description:string; pricePesewas:number; status:'demo'; }
 export const categories:Category[] = [
@@ -138,14 +139,15 @@ export const products:Product[] = [
 ];
 export function formatPrice(pesewas:number):string {return new Intl.NumberFormat('en-GH',{style:'currency',currency:'GHS',currencyDisplay:'symbol'}).format(pesewas/100);}
 export type SortOrder='relevance'|'price-asc'|'price-desc'|'name-asc'|'name-desc';
-export interface SearchOptions { minPesewas?:number; maxPesewas?:number; sort?:SortOrder }
+export interface SearchOptions { minPesewas?:number; maxPesewas?:number; sort?:SortOrder; region?:SourceRegion; speed?:DeliverySpeed }
 function normalize(s:string){return s.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();}
 export function filterProducts(categoryId:string,query:string,options:SearchOptions={}):Product[] {
  const terms=normalize(query).split(' ').filter(Boolean);
  const rows=products.filter(p=>{
   const category=categories.find(c=>c.id===p.categoryId);
   const haystack=normalize([p.name,p.id,p.description,category?.name,category?.description].join(' '));
-  return (!categoryId||p.categoryId===categoryId)&&terms.every(t=>haystack.includes(t))&&(options.minPesewas===undefined||p.pricePesewas>=options.minPesewas)&&(options.maxPesewas===undefined||p.pricePesewas<=options.maxPesewas);
+  const sourcing=getSourcing(p.id);
+  return (!options.region||sourcing.region===options.region)&&(!options.speed||sourcing.speed===options.speed)&&(!categoryId||p.categoryId===categoryId)&&terms.every(t=>haystack.includes(t))&&(options.minPesewas===undefined||p.pricePesewas>=options.minPesewas)&&(options.maxPesewas===undefined||p.pricePesewas<=options.maxPesewas);
  });
  const score=(p:Product)=>terms.reduce((n,t)=>n+(normalize(p.name).includes(t)?3:1),0);
  return rows.sort((a,b)=>{switch(options.sort){case 'price-asc':return a.pricePesewas-b.pricePesewas;case 'price-desc':return b.pricePesewas-a.pricePesewas;case 'name-asc':return a.name.localeCompare(b.name);case 'name-desc':return b.name.localeCompare(a.name);default:return score(b)-score(a);}});
