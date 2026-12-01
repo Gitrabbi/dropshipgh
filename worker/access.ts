@@ -1,8 +1,9 @@
+import {manageSuppliers} from './supplier-admin';
 import {manageCatalogue} from './catalogue-admin';
 import {sessionUser,type AuthDB} from './auth';
 export type Role='customer'|'supplier'|'admin';
-export type Permission='account:read'|'orders:own:read'|'supplier:access'|'admin:overview'|'admin:catalogue:write';
-const grants:Record<Role,readonly Permission[]>={customer:['account:read','orders:own:read'],supplier:['account:read','supplier:access'],admin:['account:read','admin:overview','admin:catalogue:write']};
+export type Permission='account:read'|'orders:own:read'|'supplier:access'|'admin:overview'|'admin:catalogue:write'|'admin:supplier:write';
+const grants:Record<Role,readonly Permission[]>={customer:['account:read','orders:own:read'],supplier:['account:read','supplier:access'],admin:['account:read','admin:overview','admin:catalogue:write','admin:supplier:write']};
 export async function principal(request:Request,db:AuthDB){
  const user=await sessionUser(request,db);if(!user)return null;
  const rows=await db.prepare('SELECT role_id FROM user_roles WHERE user_id=? ORDER BY role_id').bind(user.id).all<{role_id:string}>();
@@ -19,6 +20,10 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  if(/^\/api\/admin\/(products|categories|variants|specifications)(\/|$)/.test(path)&&(request.method!=='GET'||/^\/api\/admin\/(products|categories)\//.test(path))){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
  return manageCatalogue(request,db,path,p.user.id);
+ }
+ if(path==='/api/admin/offer-options'||(/^\/api\/admin\/(suppliers|offers)(\/|$)/.test(path)&&(request.method!=='GET'||/^\/api\/admin\/(suppliers|offers)\//.test(path)))){
+ if(!permitted(p,'admin:supplier:write'))return json({error:'Forbidden'},403);
+ return manageSuppliers(request,db,path,p.user.id);
  }
  if(request.method!=='GET')return json({error:'Method not allowed'},405);
  if(path==='/api/account/access')return json({roles:p.roles,permissions:p.permissions.filter(x=>permitted(p,x)),email_verified:!!p.user.email_verified_at});
