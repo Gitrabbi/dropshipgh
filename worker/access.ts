@@ -41,6 +41,7 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  return json({data:counts,commerce:'disabled',database:'ready',generated_at:new Date().toISOString()});
  }
  const sections:Record<string,string>={
+ '/api/admin/audit':"SELECT id,actor_id,action,entity_type,entity_id,created_at FROM audit_events ORDER BY created_at DESC,id DESC",
  '/api/admin/products':"SELECT p.id,p.name,p.slug,p.status,c.name AS category FROM products p JOIN categories c ON c.id=p.category_id ORDER BY p.name,p.id",
  '/api/admin/categories':"SELECT id,name,slug,active,parent_id FROM categories ORDER BY name,id",
  '/api/admin/suppliers':"SELECT id,name,country_code,verification_status FROM suppliers ORDER BY name,id",
