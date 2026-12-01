@@ -1,3 +1,4 @@
+import {PasswordPage} from './PasswordPage';
 import {AdminSetupPage} from './AdminSetupPage';
 import {LiveCatalogue,useCategories} from './LiveCatalogue';
 import {LiveProductPage} from './LiveProductPage';
@@ -41,4 +42,4 @@ const root=document.getElementById('root'); if(!root) throw new Error('Missing r
 const productRoute=window.location.pathname.match(/^\/product\/([^/]+)\/?$/);
 const basketRoute=window.location.pathname.replace(/\/$/,'');
 const secondary=basketRoute==='/account'||productRoute||basketRoute==='/cart'||basketRoute==='/wishlist';
-createRoot(root).render(<StrictMode><LiveBasketProvider>{basketRoute==='/admin/setup'?<AdminSetupPage/>:basketRoute==='/admin'?<AdminPage/>:secondary?<><header className="detail-header"><a className="brand" href="/">DropShip<span>GH</span></a><LiveBasketLinks/><a className="account-link" href="/account">My account</a><a href="/#catalogue">Browse catalogue</a></header>{basketRoute==='/account'?<AccountPage/>:productRoute?<LiveProductPage slug={productRoute[1]}/>:<LiveBasketPage wishlist={basketRoute==='/wishlist'}/>}<footer><p>DropShipGH · Development preview · No live orders or payments</p></footer></>:<App/>}</LiveBasketProvider></StrictMode>);
+createRoot(root).render(<StrictMode><LiveBasketProvider>{basketRoute==='/forgot-password'?<PasswordPage mode="forgot"/>:basketRoute==='/reset-password'?<PasswordPage mode="reset"/>:basketRoute==='/change-password'?<PasswordPage mode="change"/>:basketRoute==='/admin/setup'?<AdminSetupPage/>:basketRoute==='/admin'?<AdminPage/>:secondary?<><header className="detail-header"><a className="brand" href="/">DropShip<span>GH</span></a><LiveBasketLinks/><a className="account-link" href="/account">My account</a><a href="/#catalogue">Browse catalogue</a></header>{basketRoute==='/account'?<AccountPage/>:productRoute?<LiveProductPage slug={productRoute[1]}/>:<LiveBasketPage wishlist={basketRoute==='/wishlist'}/>}<footer><p>DropShipGH · Development preview · No live orders or payments</p></footer></>:<App/>}</LiveBasketProvider></StrictMode>);
