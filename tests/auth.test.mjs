@@ -135,3 +135,14 @@ test('browser admin setup is default closed, owner-bound, atomic and permanently
  db.exec("DELETE FROM user_roles WHERE role_id='admin'");assert.equal((await get()).status,410);
 }finally{db.close();}});
 test('existing administrator closes browser setup even before explicit browser provisioning',async()=>{const {db,env}=fixture();try{db.exec("INSERT INTO user_profiles(id,auth_subject) VALUES ('admin','local:admin'); INSERT INTO user_roles VALUES ('admin','admin');");env.ADMIN_SETUP_ENABLED='true';env.ADMIN_SETUP_SECRET='a'.repeat(64);env.ADMIN_SETUP_EMAIL='owner@example.test';assert.equal((await worker.default.fetch(new Request(origin+'/api/admin-setup'),env)).status,410);}finally{db.close();}});
+
+test('setup configuration diagnostics do not disclose bindings and tolerate harmless hex formatting',async()=>{const {db,env}=fixture();try{
+ const path=origin+'/api/admin-setup',get=()=>worker.default.fetch(new Request(path),env);
+ env.ADMIN_SETUP_ENABLED='true';env.ADMIN_SETUP_EMAIL='owner@example.test';env.ADMIN_SETUP_SECRET='invalid-secret';
+ const bad=await get();assert.equal(bad.status,404);assert.deepEqual(await bad.json(),{available:false,error:'Setup unavailable',diagnostic:'CONFIG_CHECK_V2'});
+ env.ADMIN_SETUP_SECRET='  '+ 'AB'.repeat(32)+'\n';env.ADMIN_SETUP_ENABLED=true;
+ assert.equal((await get()).status,200);
+ env.ADMIN_SETUP_ENABLED=false;assert.equal((await get()).status,404);
+ env.ADMIN_SETUP_ENABLED=' true ';assert.equal((await get()).status,200);
+ env.ADMIN_SETUP_EMAIL='invalid';assert.equal((await get()).status,404);
+}finally{db.close();}});

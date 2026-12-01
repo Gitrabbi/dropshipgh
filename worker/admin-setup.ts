@@ -1,14 +1,24 @@
 import {body,passwordHash,rate,type AuthDB} from './auth';
-interface SetupEnv {DB:AuthDB;ADMIN_SETUP_SECRET?:string;ADMIN_SETUP_EMAIL?:string;ADMIN_SETUP_ENABLED?:string}
+interface SetupEnv {DB:AuthDB;ADMIN_SETUP_SECRET?:string;ADMIN_SETUP_EMAIL?:string;ADMIN_SETUP_ENABLED?:string|boolean}
 const reply=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}});
 const encoder=new TextEncoder();
 const hash=async(s:string)=>new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(s)));
 async function matches(a:string,b:string){const x=await hash(a),y=await hash(b);let diff=0;for(let i=0;i<x.length;i++)diff|=x[i]^y[i];return diff===0;}
 const emailOk=(s:string)=>s.length<=254&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
 export async function adminSetup(request:Request,env:SetupEnv):Promise<Response>{
- const secret=env.ADMIN_SETUP_SECRET||'',email=(env.ADMIN_SETUP_EMAIL||'').trim().toLowerCase(),db=env.DB;
+ const secret=typeof env.ADMIN_SETUP_SECRET==='string'?env.ADMIN_SETUP_SECRET.trim().toLowerCase():'',email=typeof env.ADMIN_SETUP_EMAIL==='string'?env.ADMIN_SETUP_EMAIL.trim().toLowerCase():'',db=env.DB;
+ const flag=env.ADMIN_SETUP_ENABLED;
+ const enabled=flag===true||(typeof flag==='string'&&flag.trim()==='true');
  // Require a 256-bit randomly generated hex token and a separately configured owner email.
- if(env.ADMIN_SETUP_ENABLED!=='true'||! /^[a-f0-9]{64}$/.test(secret)||!emailOk(email))return reply({available:false,error:'Setup unavailable'},404);
+ if(!enabled||! /^[a-f0-9]{64}$/.test(secret)||!emailOk(email)){
+ // Only emit categorical validation results in account-private Worker logs; never log binding values or request bodies.
+ if(request.method==='GET')console.warn('ADMIN_SETUP_CONFIG_CHECK_V2',JSON.stringify({
+ enabled:enabled?'valid':flag===undefined?'missing':'not_enabled',
+ owner_email:emailOk(email)?'valid':env.ADMIN_SETUP_EMAIL===undefined?'missing':'invalid',
+ setup_secret:/^[a-f0-9]{64}$/.test(secret)?'valid':env.ADMIN_SETUP_SECRET===undefined?'missing':'invalid_format'
+ }));
+ return reply({available:false,error:'Setup unavailable',diagnostic:'CONFIG_CHECK_V2'},404);
+ }
  const closed=await db.prepare("SELECT 1 AS closed WHERE EXISTS(SELECT 1 FROM admin_setup_lock) OR EXISTS(SELECT 1 FROM user_roles WHERE role_id='admin')").first();
  if(closed)return reply({available:false,error:'Setup closed'},410);
  if(request.method==='GET')return reply({available:true});
@@ -18,7 +28,7 @@ export async function adminSetup(request:Request,env:SetupEnv):Promise<Response>
  const ipHash=Array.from(await hash(ip),v=>v.toString(16).padStart(2,'0')).join('');
  if(!await rate(db,'admin-setup:ip:'+ipHash,5))return reply({error:'Too many attempts. Try again later.'},429);
  const d=await body(request);if(!d)return reply({error:'Invalid request'},400);
- if(typeof d.secret!=='string'||d.secret.length!==64||!await matches(d.secret,secret))return reply({error:'Invalid setup authorization'},403);
+ if(typeof d.secret!=='string'||! /^[a-fA-F0-9]{64}$/.test(d.secret.trim())||!await matches(d.secret.trim().toLowerCase(),secret))return reply({error:'Invalid setup authorization'},403);
  const name=typeof d.name==='string'?d.name.trim():'',password=typeof d.password==='string'?d.password:'';
  if(!name||name.length>100||password.length<16||password.length>128||d.confirm_owner!==true||typeof d.email!=='string'||d.email.trim().toLowerCase()!==email)return reply({error:'Check owner email, name, password and ownership confirmation'},400);
  const id=crypto.randomUUID(),salt=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join(''),rounds=100000,credential=await passwordHash(password,salt,rounds);
