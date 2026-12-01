@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import worker from '../.test-build/worker/index.js';
 const origin='https://example.test';
-function fixture(){const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');for(const file of ['0001_foundation.sql','0002_authentication.sql','0003_admin_setup.sql'])db.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+function fixture(){const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');for(const file of ['0001_foundation.sql','0002_authentication.sql','0003_admin_setup.sql','0004_password_recovery.sql'])db.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
 const binding={prepare(sql){const stmt=db.prepare(sql);let args=[];const w={bind(...values){args=values;return w;},async first(){return stmt.get(...args)||null;},async all(){return {results:stmt.all(...args)};},async run(){return stmt.run(...args);},execute(){return stmt.run(...args);}};return w;},async batch(stmts){db.exec('BEGIN');try{const result=stmts.map(s=>s.execute());db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}};return {db,env:{DB:binding}};}
 function req(env,path,data,cookie='',site=origin){return worker.default.fetch(new Request(origin+'/api/auth/'+path,{method:data===undefined?'GET':'POST',headers:{Origin:site,'Content-Type':'application/json',Cookie:cookie},...(data===undefined?{}:{body:JSON.stringify(data)})}),env);}
 test('auth is disabled by default and rejects cross-origin writes',async()=>{const {db,env}=fixture();try{assert.equal((await req(env,'register',{})).status,503);assert.equal((await req(env,'logout',{},'','https://other.test')).status,403);assert.deepEqual(await (await req(env,'me')).json(),{user:null,registration_enabled:false,login_enabled:false});}finally{db.close();}});
@@ -127,6 +127,7 @@ test('browser admin setup is default closed, owner-bound, atomic and permanently
  assert.equal((await post({...data,secret:'b'.repeat(64)})).status,403);
  assert.equal((await post({...data,email:'other@example.test'})).status,400);
  const results=await Promise.all([post(),post()]);assert.equal(results.filter(r=>r.status===201).length,1);
+ const success=await results.find(r=>r.status===201).json();assert.equal(success.ok,true);assert.equal(success.available,false);assert.match(success.request_id,/^[a-f0-9-]{36}$/);
  assert.equal(db.prepare("SELECT count(*) AS n FROM user_roles WHERE role_id='admin'").get().n,1);
  assert.equal(db.prepare('SELECT count(*) AS n FROM audit_events').get().n,1);
  assert.equal((await get()).status,410);
@@ -146,3 +147,35 @@ test('setup configuration diagnostics do not disclose bindings and tolerate harm
  env.ADMIN_SETUP_ENABLED=' true ';assert.equal((await get()).status,200);
  env.ADMIN_SETUP_EMAIL='invalid';assert.equal((await get()).status,404);
 }finally{db.close();}});
+
+test('failed admin setup rolls back lock and profile on duplicate email',async()=>{const {db,env}=fixture();try{env.AUTH_ENABLED='true';env.REGISTRATION_ENABLED='true';const data={name:'Test',email:'owner@example.test',password:'Unique test password 123!'};assert.equal((await req(env,'register',data)).status,201);env.ADMIN_SETUP_ENABLED='true';env.ADMIN_SETUP_EMAIL=data.email;env.ADMIN_SETUP_SECRET='a'.repeat(64);const r=await worker.default.fetch(new Request(origin+'/api/admin-setup',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({...data,secret:env.ADMIN_SETUP_SECRET,confirm_owner:true})}),env);assert.equal(r.status,409);assert.match((await r.json()).request_id,/^[a-f0-9-]{36}$/);assert.equal(db.prepare('SELECT count(*) AS n FROM admin_setup_lock').get().n,0);assert.equal(db.prepare('SELECT count(*) AS n FROM user_profiles').get().n,1);assert.equal(db.prepare("SELECT count(*) AS n FROM user_roles WHERE role_id='admin'").get().n,0);}finally{db.close();}});
+
+test('operator-only provisioning is atomic, creates no usable password and closes setup',async()=>{const {db,env}=fixture();try{
+ db.prepare('INSERT INTO admin_recovery_provision(singleton,email,display_name) VALUES (1,?,?)').run('owner@example.test','Owner');
+ assert.equal(db.prepare("SELECT count(*) AS n FROM user_roles WHERE role_id='admin'").get().n,1);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM admin_setup_lock').get().n,1);
+ assert.equal(db.prepare('SELECT email_verified_at FROM auth_credentials').get().email_verified_at,null);
+ assert.throws(()=>db.prepare('INSERT INTO admin_recovery_provision(singleton,email,display_name) VALUES (1,?,?)').run('other@example.test','Other'));
+ env.AUTH_ENABLED='true';assert.equal((await req(env,'login',{email:'owner@example.test',password:'Unknown password 123!'})).status,401);
+}finally{db.close();}});
+test('email recovery stores token hash, uses configured recipient, consumes token and revokes sessions',async()=>{const {db,env}=fixture();const original=globalThis.fetch;try{
+ db.prepare('INSERT INTO admin_recovery_provision(singleton,email,display_name) VALUES (1,?,?)').run('owner@example.test','Owner');
+ Object.assign(env,{PASSWORD_RECOVERY_ENABLED:'true',RESEND_API_KEY:'test-key',RECOVERY_FROM_EMAIL:'test@dropshipgh.com',RECOVERY_ORIGIN:'https://dropshipgh.com'});
+ let sent;globalThis.fetch=async (url,options)=>{assert.equal(url,'https://api.resend.com/emails');sent=JSON.parse(options.body);return new Response('{}',{status:200});};
+ const origin='https://dropshipgh.com';
+ const post=(path,data,cookie='')=>worker.default.fetch(new Request(origin+'/api/auth/'+path,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',Cookie:cookie},body:JSON.stringify(data)}),env);
+ assert.equal((await post('forgot-password',{email:'owner@example.test'})).status,200);
+ assert.deepEqual(sent.to,['owner@example.test']);const token=sent.text.match(/#token=([a-f0-9]{64})/)[1];
+ assert.notEqual(db.prepare('SELECT token_hash FROM auth_password_resets').get().token_hash,token);
+ assert.equal((await post('reset-password',{token,password:'New unique password 123!'})).status,200);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM auth_password_resets').get().n,0);
+ assert.ok(db.prepare('SELECT email_verified_at FROM auth_credentials').get().email_verified_at);
+ assert.equal((await post('reset-password',{token,password:'Another unique password!'})).status,400);
+ env.AUTH_ENABLED='true';
+ const login=await post('login',{email:'owner@example.test',password:'New unique password 123!'});assert.equal(login.status,200);
+ const cookie=login.headers.get('set-cookie').split(';')[0];
+ assert.equal((await post('change-password',{current_password:'New unique password 123!',password:'Updated unique password 123!'},cookie)).status,200);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM auth_sessions').get().n,0);
+ assert.equal((await post('login',{email:'owner@example.test',password:'New unique password 123!'})).status,401);
+ assert.equal((await post('login',{email:'owner@example.test',password:'Updated unique password 123!'})).status,200);
+}finally{globalThis.fetch=original;db.close();}});
