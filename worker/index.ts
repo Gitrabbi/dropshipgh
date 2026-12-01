@@ -18,13 +18,21 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
  if(!/^\d+$/.test(raw)||!/^\d+$/.test(offsetRaw))return json({error:'Invalid pagination'},400);
  const limit=Number(raw),offset=Number(offsetRaw);if(limit<1||limit>100||offset>100000)return json({error:'Invalid pagination'},400);
  const category=url.searchParams.get('category')||'',q=(url.searchParams.get('q')||'').trim();if(category.length>120||q.length>120)return json({error:'Invalid filter'},400);
- const pattern='%'+q.replace(/[!%_]/g,'!$&')+'%';
- const result=await env.DB.prepare("SELECT p.id,p.slug,p.name,p.description,c.slug AS category_slug,MIN(o.price_pesewas) AS from_price_pesewas"+joins+"WHERE "+eligible+" AND (?='' OR c.slug=?) AND (?='' OR p.name LIKE ? ESCAPE '!' OR p.description LIKE ? ESCAPE '!') GROUP BY p.id,p.slug,p.name,p.description,c.slug ORDER BY p.name,p.id LIMIT ? OFFSET ?").bind(category,category,q,pattern,pattern,limit+1,offset).all();
+ const region=url.searchParams.get('region')||'',stock=url.searchParams.get('stock')||'',sort=url.searchParams.get('sort')||'name-asc',delivery=url.searchParams.get('delivery')||'';
+ const order:Record<string,string>={'name-asc':'p.name ASC,p.id','name-desc':'p.name DESC,p.id','price-asc':'from_price_pesewas ASC,p.id','price-desc':'from_price_pesewas DESC,p.id','relevance':'p.name ASC,p.id'};
+ const minRaw=url.searchParams.get('min'),maxRaw=url.searchParams.get('max');
+ const validMoney=(x:string|null)=>x===null||(/^\d+$/.test(x)&&Number.isSafeInteger(Number(x))&&Number(x)<=100000000000);
+ if(!validMoney(minRaw)||!validMoney(maxRaw)||(minRaw!==null&&maxRaw!==null&&Number(minRaw)>Number(maxRaw))||!['','local','international'].includes(region)||!['','in_stock','out_of_stock','on_request','unknown'].includes(stock)||!['','7','14','30','unknown'].includes(delivery)||!Object.hasOwn(order,sort))return json({error:'Invalid filter'},400);
+ const terms=q.split(/\s+/).filter(Boolean).slice(0,12);
+ const searchSql=terms.map(()=>"(p.name LIKE ? ESCAPE '!' OR p.description LIKE ? ESCAPE '!')").join(' AND ');
+ const searchArgs=terms.flatMap(t=>{const x='%'+t.replace(/[!%_]/g,'!$&')+'%';return [x,x];});
+ const min=minRaw===null?null:Number(minRaw),max=maxRaw===null?null:Number(maxRaw);
+ const result=await env.DB.prepare("SELECT p.id,p.slug,p.name,p.description,c.slug AS category_slug,c.name AS category_name,MIN(o.price_pesewas) AS from_price_pesewas,COUNT(DISTINCT o.id) AS offer_count,MAX(CASE WHEN o.source_region='local' THEN 1 ELSE 0 END) AS has_local,MAX(CASE WHEN o.source_region='international' THEN 1 ELSE 0 END) AS has_international,MAX(CASE WHEN o.stock_status='in_stock' THEN 1 ELSE 0 END) AS has_stock"+joins+"WHERE "+eligible+" AND (?='' OR c.slug=?) AND (?='' OR o.source_region=?) AND (?='' OR o.stock_status=?) AND (? IS NULL OR o.price_pesewas>=?) AND (? IS NULL OR o.price_pesewas<=?) AND (?='' OR (?='unknown' AND o.delivery_max_days IS NULL) OR (? IN ('7','14','30') AND o.delivery_max_days<=CAST(? AS INTEGER)))"+(searchSql?' AND '+searchSql:'')+" GROUP BY p.id,p.slug,p.name,p.description,c.slug,c.name ORDER BY "+order[sort]+" LIMIT ? OFFSET ?").bind(category,category,region,region,stock,stock,min,min,max,max,delivery,delivery,delivery,delivery,...searchArgs,limit+1,offset).all();
  return json({data:result.results.slice(0,limit),pagination:{limit,offset,has_more:result.results.length>limit},currency:'GHS',commerce:'disabled'});
  }
  const match=path.match(/^\/api\/products\/([a-z0-9-]{1,120})$/);
- if(match){const slug=match[1];const product=await env.DB.prepare("SELECT DISTINCT p.id,p.slug,p.name,p.description,c.slug AS category_slug"+joins+"WHERE "+eligible+" AND p.slug=?").bind(slug).first<{id:string}>();if(!product)return json({error:'Product not found'},404);
- const offers=await env.DB.prepare("SELECT v.id AS variant_id,v.label,o.id AS offer_id,o.price_pesewas,o.currency,o.dispatch_country,o.source_region,o.stock_status,o.delivery_min_days,o.delivery_max_days"+joins+"WHERE "+eligible+" AND p.id=? ORDER BY o.price_pesewas,o.id LIMIT 200").bind(product.id).all();
+ if(match){const slug=match[1];const product=await env.DB.prepare("SELECT DISTINCT p.id,p.slug,p.name,p.description,c.slug AS category_slug,c.name AS category_name"+joins+"WHERE "+eligible+" AND p.slug=?").bind(slug).first<{id:string}>();if(!product)return json({error:'Product not found'},404);
+ const offers=await env.DB.prepare("SELECT v.id AS variant_id,v.label,v.options_json,o.id AS offer_id,o.price_pesewas,o.currency,o.dispatch_country,o.source_region,o.stock_status,o.delivery_min_days,o.delivery_max_days"+joins+"WHERE "+eligible+" AND p.id=? ORDER BY o.price_pesewas,o.id LIMIT 200").bind(product.id).all();
  const specifications=await env.DB.prepare("SELECT name,value FROM product_specifications WHERE product_id=? ORDER BY name LIMIT 200").bind(product.id).all();
  return json({data:{...product,offers:offers.results,specifications:specifications.results},commerce:'disabled'});}
  return json({error:'Not found'},404);
