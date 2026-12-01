@@ -127,6 +127,7 @@ test('browser admin setup is default closed, owner-bound, atomic and permanently
  assert.equal((await post({...data,secret:'b'.repeat(64)})).status,403);
  assert.equal((await post({...data,email:'other@example.test'})).status,400);
  const results=await Promise.all([post(),post()]);assert.equal(results.filter(r=>r.status===201).length,1);
+ const success=await results.find(r=>r.status===201).json();assert.equal(success.ok,true);assert.equal(success.available,false);assert.match(success.request_id,/^[a-f0-9-]{36}$/);
  assert.equal(db.prepare("SELECT count(*) AS n FROM user_roles WHERE role_id='admin'").get().n,1);
  assert.equal(db.prepare('SELECT count(*) AS n FROM audit_events').get().n,1);
  assert.equal((await get()).status,410);
@@ -146,3 +147,5 @@ test('setup configuration diagnostics do not disclose bindings and tolerate harm
  env.ADMIN_SETUP_ENABLED=' true ';assert.equal((await get()).status,200);
  env.ADMIN_SETUP_EMAIL='invalid';assert.equal((await get()).status,404);
 }finally{db.close();}});
+
+test('failed admin setup rolls back lock and profile on duplicate email',async()=>{const {db,env}=fixture();try{env.AUTH_ENABLED='true';env.REGISTRATION_ENABLED='true';const data={name:'Test',email:'owner@example.test',password:'Unique test password 123!'};assert.equal((await req(env,'register',data)).status,201);env.ADMIN_SETUP_ENABLED='true';env.ADMIN_SETUP_EMAIL=data.email;env.ADMIN_SETUP_SECRET='a'.repeat(64);const r=await worker.default.fetch(new Request(origin+'/api/admin-setup',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({...data,secret:env.ADMIN_SETUP_SECRET,confirm_owner:true})}),env);assert.equal(r.status,409);assert.match((await r.json()).request_id,/^[a-f0-9-]{36}$/);assert.equal(db.prepare('SELECT count(*) AS n FROM admin_setup_lock').get().n,0);assert.equal(db.prepare('SELECT count(*) AS n FROM user_profiles').get().n,1);assert.equal(db.prepare("SELECT count(*) AS n FROM user_roles WHERE role_id='admin'").get().n,0);}finally{db.close();}});
