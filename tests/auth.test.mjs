@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import worker from '../.test-build/worker/index.js';
 const origin='https://example.test';
-function fixture(){const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');for(const file of ['0001_foundation.sql','0002_authentication.sql'])db.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+function fixture(){const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');for(const file of ['0001_foundation.sql','0002_authentication.sql','0003_admin_setup.sql'])db.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
 const binding={prepare(sql){const stmt=db.prepare(sql);let args=[];const w={bind(...values){args=values;return w;},async first(){return stmt.get(...args)||null;},async all(){return {results:stmt.all(...args)};},async run(){return stmt.run(...args);},execute(){return stmt.run(...args);}};return w;},async batch(stmts){db.exec('BEGIN');try{const result=stmts.map(s=>s.execute());db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}};return {db,env:{DB:binding}};}
 function req(env,path,data,cookie='',site=origin){return worker.default.fetch(new Request(origin+'/api/auth/'+path,{method:data===undefined?'GET':'POST',headers:{Origin:site,'Content-Type':'application/json',Cookie:cookie},...(data===undefined?{}:{body:JSON.stringify(data)})}),env);}
 test('auth is disabled by default and rejects cross-origin writes',async()=>{const {db,env}=fixture();try{assert.equal((await req(env,'register',{})).status,503);assert.equal((await req(env,'logout',{},'','https://other.test')).status,403);assert.deepEqual(await (await req(env,'me')).json(),{user:null,registration_enabled:false,login_enabled:false});}finally{db.close();}});
@@ -116,3 +116,22 @@ test('private login gate allows existing accounts without public registration',a
  const response=await req(env,'login',data);assert.equal(response.status,200);
  const me=await (await req(env,'me',undefined,response.headers.get('set-cookie').split(';')[0])).json();assert.equal(me.login_enabled,true);assert.equal(me.registration_enabled,false);
 }finally{db.close();}});
+
+test('browser admin setup is default closed, owner-bound, atomic and permanently single-use',async()=>{const {db,env}=fixture();try{
+ const path=origin+'/api/admin-setup',secret='a'.repeat(64),data={email:'owner@example.test',name:'Owner',password:'Unique test password 123!',secret,confirm_owner:true};
+ const get=()=>worker.default.fetch(new Request(path),env);
+ const post=(d=data,site=origin)=>worker.default.fetch(new Request(path,{method:'POST',headers:{Origin:site,'Content-Type':'application/json','CF-Connecting-IP':'192.0.2.1'},body:JSON.stringify(d)}),env);
+ assert.equal((await get()).status,404);env.ADMIN_SETUP_ENABLED='true';env.ADMIN_SETUP_SECRET=secret;env.ADMIN_SETUP_EMAIL=data.email;
+ assert.equal((await get()).status,200);
+ assert.equal((await post(data,'https://other.test')).status,403);
+ assert.equal((await post({...data,secret:'b'.repeat(64)})).status,403);
+ assert.equal((await post({...data,email:'other@example.test'})).status,400);
+ const results=await Promise.all([post(),post()]);assert.equal(results.filter(r=>r.status===201).length,1);
+ assert.equal(db.prepare("SELECT count(*) AS n FROM user_roles WHERE role_id='admin'").get().n,1);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM audit_events').get().n,1);
+ assert.equal((await get()).status,410);
+ env.AUTH_ENABLED='true';const login=await req(env,'login',data);assert.equal(login.status,200);assert.equal((await req(env,'register',{...data,email:'other@example.test'})).status,503);
+ const cookie=login.headers.get('set-cookie').split(';')[0];assert.equal((await worker.default.fetch(new Request(origin+'/api/admin/overview',{headers:{Cookie:cookie}}),env)).status,200);
+ db.exec("DELETE FROM user_roles WHERE role_id='admin'");assert.equal((await get()).status,410);
+}finally{db.close();}});
+test('existing administrator closes browser setup even before explicit browser provisioning',async()=>{const {db,env}=fixture();try{db.exec("INSERT INTO user_profiles(id,auth_subject) VALUES ('admin','local:admin'); INSERT INTO user_roles VALUES ('admin','admin');");env.ADMIN_SETUP_ENABLED='true';env.ADMIN_SETUP_SECRET='a'.repeat(64);env.ADMIN_SETUP_EMAIL='owner@example.test';assert.equal((await worker.default.fetch(new Request(origin+'/api/admin-setup'),env)).status,410);}finally{db.close();}});
