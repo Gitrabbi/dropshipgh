@@ -17,13 +17,13 @@ export async function sessionUser(request:Request,db:AuthDB){const token=tokenOf
 async function rate(db:AuthDB,bucket:string,max:number){const time=now(),window=Math.floor(time/900)*900;const row=await db.prepare("INSERT INTO auth_rate_limits(bucket,window_start,attempts) VALUES (?,?,1) ON CONFLICT(bucket) DO UPDATE SET attempts=CASE WHEN window_start=excluded.window_start THEN attempts+1 ELSE 1 END,window_start=excluded.window_start RETURNING attempts").bind(bucket,window).first<{attempts:number}>();return !!row&&row.attempts<=max;}
 async function newSession(db:AuthDB,id:string){const token=random(32);await db.prepare('INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at) VALUES (?,?,?,?)').bind(await digest(token),id,now()+sessionAge,now()).run();return cookie(token,sessionAge);}
 async function body(request:Request){if(!request.headers.get('Content-Type')?.toLowerCase().startsWith('application/json'))return null;const reader=request.body?.getReader();if(!reader)return null;let total=0;const decoder=new TextDecoder();let text='';try{while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>8192){await reader.cancel();return null;}text+=decoder.decode(value,{stream:true});}text+=decoder.decode();const data=JSON.parse(text);return data&&typeof data==='object'&&!Array.isArray(data)?data:null;}catch{return null;}}
-export async function auth(request:Request,db:AuthDB,path:string,enabled:boolean):Promise<Response>{
- if(path==='/api/auth/me'&&request.method==='GET'){const user=await sessionUser(request,db);return reply({user,registration_enabled:enabled});}
+export async function auth(request:Request,db:AuthDB,path:string,enabled:boolean,registrationEnabled=enabled):Promise<Response>{
+ if(path==='/api/auth/me'&&request.method==='GET'){const user=await sessionUser(request,db);return reply({user,registration_enabled:registrationEnabled,login_enabled:enabled});}
  if(request.method!=='POST')return reply({error:'Method not allowed'},405);
  if(request.headers.get('Origin')!==new URL(request.url).origin)return reply({error:'Request origin not allowed'},403);
  if(path==='/api/auth/logout'){const token=tokenOf(request);if(/^[a-f0-9]{64}$/.test(token))await db.prepare('DELETE FROM auth_sessions WHERE token_hash=?').bind(await digest(token)).run();return reply({ok:true},200,cookie('',0));}
  if(path!=='/api/auth/register'&&path!=='/api/auth/login')return reply({error:'Not found'},404);
- if(!enabled)return reply({error:'Account registration and login are not yet enabled'},503);
+ if(!enabled||(path==='/api/auth/register'&&!registrationEnabled))return reply({error:'Account registration and login are not yet enabled'},503);
  const data=await body(request);if(!data)return reply({error:'Invalid request'},400);
  const email=typeof data.email==='string'?data.email.trim().toLowerCase():'';
  const password=typeof data.password==='string'?data.password:'';
@@ -42,6 +42,7 @@ export async function auth(request:Request,db:AuthDB,path:string,enabled:boolean
  const row=await db.prepare("SELECT c.user_id,c.password_hash,c.salt,c.iterations,p.status FROM auth_credentials c JOIN user_profiles p ON p.id=c.user_id WHERE c.email=?").bind(email).first<{user_id:string;password_hash:string;salt:string;iterations:number;status:string}>();
  const hash=await passwordHash(password,row?.salt||'00000000000000000000000000000000',row?.iterations||iterations);
  if(!row||!equal(hash,row.password_hash)||row.status!=='active')return reply({error:'Invalid email or password'},401);
+ await db.batch([db.prepare('DELETE FROM auth_sessions WHERE expires_at<=?').bind(now()),db.prepare('DELETE FROM auth_rate_limits WHERE window_start<?').bind(now()-86400)]);
  const old=tokenOf(request);if(/^[a-f0-9]{64}$/.test(old))await db.prepare('DELETE FROM auth_sessions WHERE token_hash=?').bind(await digest(old)).run();
  return reply({ok:true},200,await newSession(db,row.user_id));
 }

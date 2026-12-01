@@ -7,10 +7,10 @@ const origin='https://example.test';
 function fixture(){const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');for(const file of ['0001_foundation.sql','0002_authentication.sql'])db.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
 const binding={prepare(sql){const stmt=db.prepare(sql);let args=[];const w={bind(...values){args=values;return w;},async first(){return stmt.get(...args)||null;},async all(){return {results:stmt.all(...args)};},async run(){return stmt.run(...args);},execute(){return stmt.run(...args);}};return w;},async batch(stmts){db.exec('BEGIN');try{const result=stmts.map(s=>s.execute());db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}};return {db,env:{DB:binding}};}
 function req(env,path,data,cookie='',site=origin){return worker.default.fetch(new Request(origin+'/api/auth/'+path,{method:data===undefined?'GET':'POST',headers:{Origin:site,'Content-Type':'application/json',Cookie:cookie},...(data===undefined?{}:{body:JSON.stringify(data)})}),env);}
-test('auth is disabled by default and rejects cross-origin writes',async()=>{const {db,env}=fixture();try{assert.equal((await req(env,'register',{})).status,503);assert.equal((await req(env,'logout',{},'','https://other.test')).status,403);assert.deepEqual(await (await req(env,'me')).json(),{user:null,registration_enabled:false});}finally{db.close();}});
-test('gated test registration, login, session and logout',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';try{const data={name:'Test',email:'test@example.test',password:'A test password 123'};const registered=await req(env,'register',data);assert.equal(registered.status,201);const header=registered.headers.get('set-cookie');assert.match(header,/HttpOnly/);assert.match(header,/Secure/);const cookie=header.split(';')[0];assert.equal((await (await req(env,'me',undefined,cookie)).json()).user.email,data.email);assert.equal(db.prepare('SELECT role_id FROM user_roles').get().role_id,'customer');assert.notEqual(db.prepare('SELECT password_hash FROM auth_credentials').get().password_hash,data.password);assert.equal((await req(env,'login',{...data,password:'wrong password 123'})).status,401);assert.equal((await req(env,'login',data)).status,200);assert.equal((await req(env,'logout',{},cookie)).status,200);assert.equal((await (await req(env,'me',undefined,cookie)).json()).user,null);}finally{db.close();}});
+test('auth is disabled by default and rejects cross-origin writes',async()=>{const {db,env}=fixture();try{assert.equal((await req(env,'register',{})).status,503);assert.equal((await req(env,'logout',{},'','https://other.test')).status,403);assert.deepEqual(await (await req(env,'me')).json(),{user:null,registration_enabled:false,login_enabled:false});}finally{db.close();}});
+test('gated test registration, login, session and logout',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';env.REGISTRATION_ENABLED='true';try{const data={name:'Test',email:'test@example.test',password:'A test password 123'};const registered=await req(env,'register',data);assert.equal(registered.status,201);const header=registered.headers.get('set-cookie');assert.match(header,/HttpOnly/);assert.match(header,/Secure/);const cookie=header.split(';')[0];assert.equal((await (await req(env,'me',undefined,cookie)).json()).user.email,data.email);assert.equal(db.prepare('SELECT role_id FROM user_roles').get().role_id,'customer');assert.notEqual(db.prepare('SELECT password_hash FROM auth_credentials').get().password_hash,data.password);assert.equal((await req(env,'login',{...data,password:'wrong password 123'})).status,401);assert.equal((await req(env,'login',data)).status,200);assert.equal((await req(env,'logout',{},cookie)).status,200);assert.equal((await (await req(env,'me',undefined,cookie)).json()).user,null);}finally{db.close();}});
 
-test('role checks deny guest, unverified users and unauthorized customers; revocation takes effect',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';try{
+test('role checks deny guest, unverified users and unauthorized customers; revocation takes effect',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';env.REGISTRATION_ENABLED='true';try{
  const get=(path,cookie='')=>worker.default.fetch(new Request(origin+path,{headers:{Cookie:cookie}}),env);
  assert.equal((await get('/api/admin/overview')).status,401);
  const registered=await req(env,'register',{name:'Test',email:'roles@example.test',password:'A test password 123',role:'admin'});assert.equal(registered.status,201);const cookie=registered.headers.get('set-cookie').split(';')[0];
@@ -31,7 +31,7 @@ test('role checks deny guest, unverified users and unauthorized customers; revoc
  db.prepare("UPDATE user_profiles SET status='suspended' WHERE id=?").run(id);
  assert.equal((await get('/api/account/access',cookie)).status,401);
 }finally{db.close();}});
-test('customer orders are scoped to session identity',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';try{
+test('customer orders are scoped to session identity',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';env.REGISTRATION_ENABLED='true';try{
  const registered=await req(env,'register',{name:'Test',email:'own@example.test',password:'A test password 123'});const cookie=registered.headers.get('set-cookie').split(';')[0];
  const id=db.prepare('SELECT id FROM user_profiles').get().id;
  db.prepare("UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP WHERE user_id=?").run(id);
@@ -41,7 +41,7 @@ test('customer orders are scoped to session identity',async()=>{const {db,env}=f
  assert.equal(response.status,200);assert.deepEqual((await response.json()).data.map(x=>x.id),['own-order']);
 }finally{db.close();}});
 
-test('admin registers require verified administrator and use paginated real data',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';try{
+test('admin registers require verified administrator and use paginated real data',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';env.REGISTRATION_ENABLED='true';try{
  const get=(path,cookie='')=>worker.default.fetch(new Request(origin+path,{headers:{Cookie:cookie}}),env);
  assert.equal((await get('/api/admin/products')).status,401);
  const registered=await req(env,'register',{name:'Test',email:'dashboard@example.test',password:'A test password 123'});assert.equal(registered.status,201);const cookie=registered.headers.get('set-cookie').split(';')[0];
@@ -58,7 +58,7 @@ test('admin registers require verified administrator and use paginated real data
  assert.equal((await get('/api/admin/products',cookie)).status,403);
 }finally{db.close();}});
 
-test('catalogue writes require verified admin, validate references and create audit events',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';try{
+test('catalogue writes require verified admin, validate references and create audit events',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';env.REGISTRATION_ENABLED='true';try{
  const registered=await req(env,'register',{name:'Test',email:'catalogue@example.test',password:'A test password 123'});assert.equal(registered.status,201);
  const cookie=registered.headers.get('set-cookie').split(';')[0],id=db.prepare('SELECT id FROM user_profiles').get().id;
  const write=(path,data,method='POST',site=origin)=>worker.default.fetch(new Request(origin+path,{method,headers:{Cookie:cookie,Origin:site,'Content-Type':'application/json'},body:JSON.stringify(data)}),env);
@@ -82,7 +82,7 @@ test('catalogue writes require verified admin, validate references and create au
  assert.equal(db.prepare('SELECT count(*) AS n FROM audit_events WHERE actor_id=?').get(id).n,5);
 }finally{db.close();}});
 
-test('supplier management verifies reviewed offers, validates money and sourcing, and withdraws suspended suppliers',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';try{
+test('supplier management verifies reviewed offers, validates money and sourcing, and withdraws suspended suppliers',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';env.REGISTRATION_ENABLED='true';try{
  const registered=await req(env,'register',{name:'Test',email:'supplier-admin@example.test',password:'A test password 123'});assert.equal(registered.status,201);
  const cookie=registered.headers.get('set-cookie').split(';')[0],id=db.prepare('SELECT id FROM user_profiles').get().id;
  const write=(path,data,method='POST',site=origin)=>worker.default.fetch(new Request(origin+path,{method,headers:{Cookie:cookie,Origin:site,'Content-Type':'application/json'},body:JSON.stringify(data)}),env);
@@ -107,4 +107,12 @@ test('supplier management verifies reviewed offers, validates money and sourcing
  assert.equal(db.prepare('SELECT status FROM supplier_offers WHERE id=?').get(oid).status,'suspended');
  assert.equal((await (await read('/api/products')).json()).data.length,0);
  assert.equal(db.prepare('SELECT count(*) AS n FROM audit_events').get().n,4);
+}finally{db.close();}});
+
+test('private login gate allows existing accounts without public registration',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';env.REGISTRATION_ENABLED='true';try{
+ const data={name:'Admin',email:'private@example.test',password:'A test password 123'};
+ assert.equal((await req(env,'register',data)).status,201);env.REGISTRATION_ENABLED='false';
+ assert.equal((await req(env,'register',{...data,email:'other@example.test'})).status,503);
+ const response=await req(env,'login',data);assert.equal(response.status,200);
+ const me=await (await req(env,'me',undefined,response.headers.get('set-cookie').split(';')[0])).json();assert.equal(me.login_enabled,true);assert.equal(me.registration_enabled,false);
 }finally{db.close();}});
