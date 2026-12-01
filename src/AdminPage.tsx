@@ -1,12 +1,12 @@
 import {SupplierEditor} from './SupplierEditor';
 import {CatalogueEditor} from './CatalogueEditor';
 import {useEffect,useState} from 'react';
-type Section='overview'|'products'|'categories'|'suppliers'|'offers'|'customers'|'orders'|'system';
-const sections:Section[]=['overview','products','categories','suppliers','offers','customers','orders','system'];
-const labels:Record<Section,string>={overview:'Overview',products:'Products',categories:'Categories',suppliers:'Suppliers',offers:'Supplier offers',customers:'Customers',orders:'Orders',system:'System status'};
+type Section='overview'|'products'|'categories'|'suppliers'|'offers'|'customers'|'orders'|'system'|'audit';
+const sections:Section[]=['overview','products','categories','suppliers','offers','customers','orders','system','audit'];
+const labels:Record<Section,string>={overview:'Overview',products:'Products',categories:'Categories',suppliers:'Suppliers',offers:'Supplier offers',customers:'Customers',orders:'Orders',system:'System status',audit:'Audit trail'};
 type Counts=Record<string,number>;
 type Row=Record<string,string|number|null>;
-const columns:Partial<Record<Section,string[]>>={products:['name','slug','category','status'],categories:['id','name','slug','active','parent_id'],suppliers:['name','country_code','verification_status'],offers:['product','variant','supplier','source_region','price_pesewas','stock_status','status']};
+const columns:Partial<Record<Section,string[]>>={audit:['created_at','actor_id','action','entity_type','entity_id'],products:['name','slug','category','status'],categories:['id','name','slug','active','parent_id'],suppliers:['name','country_code','verification_status'],offers:['product','variant','supplier','source_region','price_pesewas','stock_status','status']};
 const metrics=[['products','Products'],['categories','Categories'],['suppliers','Suppliers'],['offers','Supplier offers'],['users','User profiles'],['orders','Orders']];
 function Metric({label,value}:{label:string;value:number|undefined}){return <article className="admin-metric"><p>{label}</p><strong>{value??'—'}</strong></article>;}
 export function AdminPage(){
