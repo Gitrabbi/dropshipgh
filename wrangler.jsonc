@@ -19,5 +19,13 @@
       "migrations_dir": "migrations"
     }
   ],
-  "keep_vars": true
+  "keep_vars": true,
+  "send_email": [
+    {
+      "name": "EMAIL",
+      "allowed_sender_addresses": [
+        "accounts@dropshipgh.com"
+      ]
+    }
+  ]
 }
