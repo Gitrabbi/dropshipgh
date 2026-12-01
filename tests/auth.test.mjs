@@ -81,3 +81,30 @@ test('catalogue writes require verified admin, validate references and create au
  assert.equal(db.prepare('SELECT count(*) AS n FROM audit_events').get().n,5);
  assert.equal(db.prepare('SELECT count(*) AS n FROM audit_events WHERE actor_id=?').get(id).n,5);
 }finally{db.close();}});
+
+test('supplier management verifies reviewed offers, validates money and sourcing, and withdraws suspended suppliers',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';try{
+ const registered=await req(env,'register',{name:'Test',email:'supplier-admin@example.test',password:'A test password 123'});assert.equal(registered.status,201);
+ const cookie=registered.headers.get('set-cookie').split(';')[0],id=db.prepare('SELECT id FROM user_profiles').get().id;
+ const write=(path,data,method='POST',site=origin)=>worker.default.fetch(new Request(origin+path,{method,headers:{Cookie:cookie,Origin:site,'Content-Type':'application/json'},body:JSON.stringify(data)}),env);
+ const supplier={name:'Example supplier',country_code:'GH',verification_status:'pending'};
+ assert.equal((await write('/api/admin/suppliers',supplier)).status,403);
+ db.prepare("INSERT INTO user_roles VALUES (?,'admin')").run(id);
+ db.prepare("UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP WHERE user_id=?").run(id);
+ assert.equal((await write('/api/admin/suppliers',supplier,'POST','https://other.test')).status,403);
+ const sr=await write('/api/admin/suppliers',supplier);assert.equal(sr.status,201);const sid=(await sr.json()).id;
+ db.exec("INSERT INTO categories(id,slug,name,active) VALUES ('c','cat','Category',1); INSERT INTO products(id,category_id,slug,name,status) VALUES ('p','c','product','Product','active'); INSERT INTO product_variants(id,product_id,sku,label,active) VALUES ('v','p','sku','Standard',1);");
+ const offer={supplier_id:sid,variant_id:'v',supplier_sku:'SUP-1',dispatch_country:'GH',source_region:'local',price_pesewas:15999,stock_status:'in_stock',stock_quantity:5,delivery_min_days:1,delivery_max_days:3,status:'active',confirm_review:true};
+ assert.equal((await write('/api/admin/offers',offer)).status,400);
+ assert.equal((await write('/api/admin/suppliers/'+sid,{...supplier,verification_status:'verified'},'PATCH')).status,400);
+ assert.equal((await write('/api/admin/suppliers/'+sid,{...supplier,verification_status:'verified',confirm_review:true},'PATCH')).status,200);
+ for(const bad of [{price_pesewas:1.5},{source_region:'international'},{delivery_min_days:5},{stock_quantity:0},{confirm_review:false}])assert.equal((await write('/api/admin/offers',{...offer,...bad})).status,400);
+ const or=await write('/api/admin/offers',offer);assert.equal(or.status,201);const oid=(await or.json()).id;
+ assert.equal((await write('/api/admin/offers',offer)).status,409);
+ const read=path=>worker.default.fetch(new Request(origin+path,{headers:{Cookie:cookie}}),env);
+ assert.equal((await (await read('/api/products')).json()).data[0].from_price_pesewas,15999);
+ assert.equal((await (await read('/api/admin/offer-options?q=sku')).json()).variants[0].id,'v');
+ assert.equal((await write('/api/admin/suppliers/'+sid,{...supplier,verification_status:'suspended'},'PATCH')).status,200);
+ assert.equal(db.prepare('SELECT status FROM supplier_offers WHERE id=?').get(oid).status,'suspended');
+ assert.equal((await (await read('/api/products')).json()).data.length,0);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM audit_events').get().n,4);
+}finally{db.close();}});
