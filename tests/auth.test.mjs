@@ -57,3 +57,27 @@ test('admin registers require verified administrator and use paginated real data
  db.prepare("DELETE FROM user_roles WHERE user_id=? AND role_id='admin'").run(id);
  assert.equal((await get('/api/admin/products',cookie)).status,403);
 }finally{db.close();}});
+
+test('catalogue writes require verified admin, validate references and create audit events',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';try{
+ const registered=await req(env,'register',{name:'Test',email:'catalogue@example.test',password:'A test password 123'});assert.equal(registered.status,201);
+ const cookie=registered.headers.get('set-cookie').split(';')[0],id=db.prepare('SELECT id FROM user_profiles').get().id;
+ const write=(path,data,method='POST',site=origin)=>worker.default.fetch(new Request(origin+path,{method,headers:{Cookie:cookie,Origin:site,'Content-Type':'application/json'},body:JSON.stringify(data)}),env);
+ const cat={name:'Electronics',slug:'electronics',active:true};
+ assert.equal((await write('/api/admin/categories',cat)).status,403);
+ db.prepare("INSERT INTO user_roles VALUES (?,'admin')").run(id);
+ assert.equal((await write('/api/admin/categories',cat)).status,403);
+ db.prepare("UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP WHERE user_id=?").run(id);
+ assert.equal((await write('/api/admin/categories',cat,'POST','https://other.test')).status,403);
+ const cr=await write('/api/admin/categories',cat);assert.equal(cr.status,201);const category=(await cr.json()).id;
+ assert.equal((await write('/api/admin/categories',cat)).status,409);
+ assert.equal((await write('/api/admin/categories/'+category,{...cat,parent_id:category},'PATCH')).status,400);
+ const productData={name:'Test product',slug:'test-product',category_id:category,status:'draft'};
+ assert.equal((await write('/api/admin/products',{...productData,category_id:'missing'})).status,400);
+ const pr=await write('/api/admin/products',productData);assert.equal(pr.status,201);const product=(await pr.json()).id;
+ const variant=await write('/api/admin/variants',{product_id:product,sku:'TEST-01',label:'Standard',active:true,options:{colour:'black'}});assert.equal(variant.status,201);
+ assert.equal((await write('/api/admin/specifications/'+product,{name:'Material',value:'Steel'})).status,201);
+ assert.equal((await write('/api/admin/products/'+product,{...productData,status:'archived'},'PATCH')).status,200);
+ assert.equal(db.prepare('SELECT status FROM products WHERE id=?').get(product).status,'archived');
+ assert.equal(db.prepare('SELECT count(*) AS n FROM audit_events').get().n,5);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM audit_events WHERE actor_id=?').get(id).n,5);
+}finally{db.close();}});
