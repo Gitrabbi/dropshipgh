@@ -27,5 +27,11 @@
         "accounts@dropshipgh.com"
       ]
     }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "SOURCE_PHOTOS",
+      "bucket_name": "dropshipgh-source-photos"
+    }
   ]
 }

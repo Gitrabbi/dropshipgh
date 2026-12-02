@@ -1,3 +1,4 @@
+import {sourcePhotos,type PhotoBucket} from './source-photos';
 import {sourcingApi} from './sourcing';
 import {manageSuppliers} from './supplier-admin';
 import {manageCatalogue} from './catalogue-admin';
@@ -15,12 +16,13 @@ export async function principal(request:Request,db:AuthDB){
 export type Principal=NonNullable<Awaited<ReturnType<typeof principal>>>;
 export function permitted(p:Principal,permission:Permission){return p.permissions.includes(permission)&&(permission==='account:read'||!!p.user.email_verified_at);}
 const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...(status===405?{'Allow':'GET'}:{})}});
-export async function protectedApi(request:Request,db:AuthDB,path:string,enabled:boolean,sourcingEnabled=false){
+export async function protectedApi(request:Request,db:AuthDB,path:string,enabled:boolean,sourcingEnabled=false,photosEnabled=false,photoBucket?:PhotoBucket){
  if(!enabled)return json({error:'Account access is not yet enabled'},503);
  const p=await principal(request,db);if(!p)return json({error:'Authentication required'},401);
  if(/^\/api\/(account|admin)\/sourcing(\/|$)/.test(path)){
  const admin=permitted(p,'admin:overview');
  if(!p.user.email_verified_at||(!admin&&!p.roles.includes('customer')))return json({error:'Verified customer or administrator account required'},403);
+ if(/^\/api\/(account|admin)\/sourcing\/[^/]+\/photos(?:\/|$)/.test(path))return sourcePhotos(request,db,photoBucket,path,p.user.id,admin,sourcingEnabled&&photosEnabled);
  return sourcingApi(request,db,path,p.user.id,admin,sourcingEnabled);
  }
  if(path==='/api/admin/category-options'&&request.method==='GET'){

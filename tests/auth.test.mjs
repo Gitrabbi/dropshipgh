@@ -255,3 +255,34 @@ test('sourcing pilot enforces ownership, verification, status transitions and au
  assert.equal(db.prepare("SELECT count(*) AS n FROM audit_events WHERE entity_type='sourcing_requests'").get().n,3);
  assert.equal(db.prepare('SELECT count(*) AS n FROM orders').get().n,0);
 }finally{db.close();}});
+
+test('private sourcing photos enforce owner access, formats, limits and request status',async()=>{const {db,env}=fixture();try{
+ for(const name of ['0006_sourcing_requests.sql','0007_sourcing_photos.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+ Object.assign(env,{AUTH_ENABLED:'true',REGISTRATION_ENABLED:'true',SOURCING_ENABLED:'true',SOURCE_PHOTOS_ENABLED:'true'});
+ const objects=new Map();env.SOURCE_PHOTOS={async put(k,v){objects.set(k,v);},async get(k){return objects.has(k)?{body:new Blob([objects.get(k)]).stream()}:null;},async delete(k){objects.delete(k);}};
+ async function account(email){const r=await req(env,'register',{name:'QA',email,password:'A test password 123'});assert.equal(r.status,201);return r.headers.get('set-cookie').split(';')[0];}
+ const a=await account('photo-a@example.test'),b=await account('photo-b@example.test'),admin=await account('photo-admin@example.test');
+ db.exec("UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP");
+ const id=db.prepare("SELECT user_id FROM auth_credentials WHERE email='photo-a@example.test'").get().user_id;
+ const adminId=db.prepare("SELECT user_id FROM auth_credentials WHERE email='photo-admin@example.test'").get().user_id;
+ db.prepare("INSERT INTO user_roles VALUES (?,'admin')").run(adminId);
+ db.prepare("INSERT INTO sourcing_requests(id,requester_id,title,description,quantity,delivery_area) VALUES ('r1',?,'Part','Description',1,'Accra')").run(id);
+ const base='/api/account/sourcing/r1/photos',adminBase='/api/admin/sourcing/r1/photos';
+ const png=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCuoAAAAASUVORK5CYII=','base64'));
+ const call=(path,cookie,body,kind='image/png',site=origin)=>worker.default.fetch(new Request(origin+path,{method:body?'POST':'GET',headers:{Cookie:cookie,Origin:site,'Content-Type':kind},...(body?{body}:{})}),env);
+ assert.equal((await call(base,'')).status,401);
+ assert.equal((await call(base,b)).status,404);
+ assert.equal((await call(adminBase,b)).status,403);
+ env.SOURCE_PHOTOS_ENABLED='false';assert.equal((await call(base,a)).status,503);env.SOURCE_PHOTOS_ENABLED='true';
+ assert.equal((await call(base,a,png,'image/png','https://other.test')).status,403);
+ assert.equal((await call(base,a,png,'image/svg+xml')).status,415);
+ assert.equal((await call(base,a,new Uint8Array(30))).status,415);
+ assert.equal((await call(base,a,new Uint8Array(5*1024*1024+1))).status,413);
+ const first=await call(base,a,png);assert.equal(first.status,201);const photo=(await first.json()).id;
+ assert.equal((await call(base+'/'+photo,b)).status,404);
+ const view=await call(adminBase+'/'+photo,admin);assert.equal(view.status,200);assert.equal(view.headers.get('Cache-Control'),'private, no-store');assert.deepEqual(new Uint8Array(await view.arrayBuffer()),png);
+ assert.equal((await call(base,a,png)).status,201);assert.equal((await call(base,a,png)).status,201);assert.equal((await call(base,a,png)).status,409);
+ assert.equal(objects.size,3);assert.equal((await (await call(base,a)).json()).data.length,3);
+ db.exec("UPDATE sourcing_requests SET status='closed' WHERE id='r1'");assert.equal((await call(base,a,png)).status,409);
+ assert.equal(db.prepare("SELECT count(*) AS n FROM audit_events WHERE entity_type='sourcing_photos'").get().n,3);
+}finally{db.close();}});
