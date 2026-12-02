@@ -1,3 +1,4 @@
+import {cjDetails} from './cj-details';
 import {cjProducts} from './cj-products';
 import {cjConnection,cjStatus,type CJConfig} from './cj-connection';
 import {providers} from './import-providers';
@@ -48,6 +49,10 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
  const cj=await cjStatus(db,cjConfig);
  return json({data:providers.map(x=>x.id==='cj'?{...x,...cj}:x)});
+ }
+ if(/^\/api\/admin\/product-imports\/[^/]+\/cj-details$/.test(path)){
+ if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
+ return cjDetails(request,db,cjConfig,path,p.user.id);
  }
  if(path==='/api/admin/import-providers'||/^\/api\/admin\/product-imports(?:\/|$)/.test(path)){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);

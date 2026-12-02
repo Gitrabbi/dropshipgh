@@ -396,11 +396,11 @@ test('product imports are private, deduplicated, reviewed and transferred only a
  db.exec("INSERT INTO categories(id,slug,name,active) VALUES ('cat','gadgets','Gadgets',1); INSERT INTO suppliers(id,name,country_code,verification_status) VALUES ('s1','Test supplier','CN','pending')");
  const base='/api/admin/product-imports';
  const call=(path,cookie,data,method='GET',site=origin)=>worker.default.fetch(new Request(origin+path,{method,headers:{Cookie:cookie,Origin:site,'Content-Type':'application/json'},...(data===undefined?{}:{body:JSON.stringify(data)})}),env);
- const payload={provider:'cj',external_id:'test-123',source_url:'https://www.cjdropshipping.com/product/test',title:'Test product',description:'Test description',source_currency:'USD',source_price_minor:850};
+ const payload={provider:'other',external_id:'test-123',source_url:'https://www.cjdropshipping.com/product/test',title:'Test product',description:'Test description',source_currency:'USD',source_price_minor:850};
  assert.equal((await call(base,'')).status,401);
  assert.equal((await call(base,customer)).status,403);
  assert.equal((await call(base,admin,payload,'POST','https://other.test')).status,403);
- assert.equal((await call(base,admin,{...payload,source_url:'https://cjdropshipping.com.evil.test/item'},'POST')).status,400);
+ assert.equal((await call(base,admin,{...payload,provider:'cj',source_url:'https://cjdropshipping.com.evil.test/item'},'POST')).status,400);
  assert.equal((await call(base,admin,{...payload,source_price_minor:8.5},'POST')).status,400);
  const created=await call(base,admin,payload,'POST');assert.equal(created.status,201);const id=(await created.json()).id;
  assert.equal((await call(base,admin,payload,'POST')).status,409);
@@ -469,4 +469,31 @@ test('CJ product normalization preserves ranges and authenticated transport reus
  db.exec('UPDATE cj_connection SET retry_after=0');
  await cjProductCall(env.DB,env,'/product/listV2',new URLSearchParams({keyWord:'test'}),mock);assert.equal(calls.length,3);
  const cache=db.prepare('SELECT encrypted_tokens FROM cj_connection').get();assert.ok(cache.encrypted_tokens&&!cache.encrypted_tokens.includes('refresh'));
+}finally{db.close();}});
+
+test('CJ enrichment preserves variant identity and maps only supported variants to inactive catalogue drafts',async()=>{const {db,env}=fixture();try{
+ for(const name of ['0011_product_imports.sql','0013_cj_import_metadata.sql','0014_cj_product_details.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+ const {normalizeCJDetails}=(await import('../.test-build/worker/cj-details.js')).default;
+ const raw={pid:'P1',productNameEn:'Test product',productSku:'SKU1',description:'<p>Useful item</p><script>bad()</script>',productImageSet:['https://cf.cjdropshipping.com/test.jpg','https://evil.test/test.jpg'],productWeight:100,productUnit:'pcs',categoryName:'Test category',variants:[{vid:'V1',pid:'P1',variantSku:'SKU-V1',variantKey:'Red-L',variantSellPrice:2.345,variantWeight:123.5,variantLength:20,variantWidth:30,variantHeight:40},{vid:'V2',pid:'P1',variantKey:'Set',combineNum:2}]};
+ const snap=normalizeCJDetails(raw);assert.equal(snap.description,'Useful item');assert.equal(snap.images.length,1);assert.equal(snap.variants[0].price_usd,'2.345');assert.equal(snap.variants[0].weight_g,123.5);assert.equal(snap.variants[1].combined,true);
+ assert.throws(()=>normalizeCJDetails({...raw,variants:[raw.variants[0],raw.variants[0]]}),/duplicate/);
+ Object.assign(env,{AUTH_ENABLED:'true',REGISTRATION_ENABLED:'true'});
+ const a=await req(env,'register',{name:'QA',email:'enrich-admin@example.test',password:'A test password 123'});assert.equal(a.status,201);const cookie=a.headers.get('set-cookie').split(';')[0];
+ db.exec("UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP");
+ const aid=db.prepare("SELECT user_id FROM auth_credentials WHERE email='enrich-admin@example.test'").get().user_id;
+ db.prepare("INSERT INTO user_roles VALUES (?,'admin')").run(aid);
+ db.exec("INSERT INTO categories(id,slug,name,active) VALUES ('cat','test','Test',1);INSERT INTO suppliers(id,name,country_code,verification_status) VALUES ('s1','CJ','CN','pending')");
+ db.prepare("INSERT INTO product_imports(id,provider,external_id,source_url,title,description,source_currency,category_id,supplier_id,status,actor_id) VALUES ('i1','cj','P1','https://www.cjdropshipping.com/product/P1.html','Reviewed title','Reviewed description','USD','cat','s1','reviewed',?)").run(aid);
+ const base='/api/admin/product-imports/i1';
+ const call=(path,method='GET',payload)=>worker.default.fetch(new Request(origin+path,{method,headers:{Cookie:cookie,Origin:origin,'Content-Type':'application/json'},...(payload===undefined?{}:{body:JSON.stringify(payload)})}),env);
+ assert.equal((await call(base+'/transfer','POST',{revision:0})).status,400);
+ db.prepare('INSERT INTO cj_import_details(import_id,snapshot_json,actor_id) VALUES (?,?,?)').run('i1',JSON.stringify(snap),aid);
+ assert.equal((await (await call(base+'/cj-details')).json()).data.variants.length,2);
+ const transferred=await call(base+'/transfer','POST',{revision:0});assert.equal(transferred.status,201);const product=(await transferred.json()).product_id;
+ assert.equal(db.prepare('SELECT description FROM products WHERE id=?').get(product).description,'Reviewed description');
+ assert.equal(db.prepare('SELECT count(*) AS n FROM product_variants WHERE product_id=? AND active=0').get(product).n,1);
+ assert.equal(db.prepare('SELECT external_variant_id FROM import_variant_mappings WHERE import_id=?').get('i1').external_variant_id,'V1');
+ assert.equal(db.prepare('SELECT count(*) AS n FROM product_images WHERE product_id=?').get(product).n,1);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM supplier_offers').get().n,0);
+ assert.equal((await call(base+'/cj-details','POST',{revision:1})).status,409);
 }finally{db.close();}});

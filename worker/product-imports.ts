@@ -1,4 +1,4 @@
-import {body,type AuthDB} from './auth';
+import {body,type AuthDB,type AuthStatement} from './auth';
 import {normalizeImport,providers} from './import-providers';
 const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 type Existing={id:string;provider:string;external_id:string;title:string;description:string;category_id:string|null;supplier_id:string|null;status:string;revision:number;product_id:string|null};
@@ -26,11 +26,26 @@ export async function productImports(req:Request,db:AuthDB,path:string,actor:str
  if(action==='transfer'){
  if(req.method!=='POST'||!old||old.status!=='reviewed'||!old.category_id||!old.supplier_id)return json({error:'Review the import and assign category and supplier first'},400);
  const key=crypto.randomUUID(),slug='import-'+key;
+ const extra:AuthStatement[]=[];
+ if(old.provider==='cj'){
+ const detail=await db.prepare('SELECT snapshot_json FROM cj_import_details WHERE import_id=?').bind(id).first<{snapshot_json:string}>();
+ if(!detail)return json({error:'Fetch CJ product details before transferring this draft'},400);
+ const snapshot=JSON.parse(detail.snapshot_json) as ReturnType<typeof import('./cj-details').normalizeCJDetails>;
+ if(!snapshot.variants.length||snapshot.variants.every(v=>v.combined))return json({error:'No supported individual variants are available'},400);
+ for(const v of snapshot.variants.filter(v=>!v.combined)){
+ const variant=crypto.randomUUID();
+ extra.push(db.prepare("INSERT INTO product_variants(id,product_id,sku,label,options_json,active) VALUES (?,?,?,?,?,0)").bind(variant,key,'cj-'+variant,v.label,JSON.stringify({'CJ option':v.label})));
+ extra.push(db.prepare('INSERT INTO import_variant_mappings(import_id,external_variant_id,variant_id) VALUES (?,?,?)').bind(id,v.vid,variant));
+ }
+ for(const [i,url] of snapshot.images.entries())extra.push(db.prepare('INSERT INTO product_images(id,product_id,source_url,sort_order) VALUES (?,?,?,?)').bind(crypto.randomUUID(),key,url,i));
+ for(const [name,value] of [['Supplier category',snapshot.category],['Selling unit',snapshot.unit],['Product weight (g)',snapshot.weight_g===null?'':String(snapshot.weight_g)]])if(value)extra.push(db.prepare('INSERT INTO product_specifications(product_id,name,value) VALUES (?,?,?)').bind(key,name,value));
+ }
  // A conditional update followed by a trigger-free insert would risk orphan products.
  // Insert and update in one batch; the NOT NULL guard below aborts the entire batch if the revision has changed.
  try{
  await db.batch([
  db.prepare("INSERT INTO products(id,category_id,slug,name,description,status) SELECT ?,category_id,?,title,description,'draft' FROM product_imports WHERE id=? AND revision=? AND status='reviewed'").bind(key,slug,id,old.revision),
+ ...extra,
  db.prepare("UPDATE product_imports SET product_id=?,status='catalogue_draft',actor_id=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND status='reviewed'").bind(key,actor,id,old.revision),
  db.prepare("INSERT INTO audit_events(id,actor_id,action,entity_type,entity_id) SELECT ?,?,'import_draft','products',CASE WHEN EXISTS(SELECT 1 FROM product_imports WHERE id=? AND product_id=?) THEN ? ELSE NULL END").bind(crypto.randomUUID(),actor,id,key,key)
  ]);
