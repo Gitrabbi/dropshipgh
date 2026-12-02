@@ -1,3 +1,4 @@
+import {productImports} from './product-imports';
 import {trueCost} from './truecost';
 import {sourceCandidates} from './source-candidates';
 import {sourcePhotos} from './source-photos';
@@ -31,6 +32,10 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  return sourceCandidates(request,db,path,p.user.id,sourcingEnabled);
  }
  return sourcingApi(request,db,path,p.user.id,admin,sourcingEnabled,photosEnabled);
+ }
+ if(path==='/api/admin/import-providers'||/^\/api\/admin\/product-imports(?:\/|$)/.test(path)){
+ if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
+ return productImports(request,db,path,p.user.id);
  }
  if(path==='/api/admin/category-options'&&request.method==='GET'){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
