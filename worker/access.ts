@@ -1,3 +1,4 @@
+import {sourcingApi} from './sourcing';
 import {manageSuppliers} from './supplier-admin';
 import {manageCatalogue} from './catalogue-admin';
 import {sessionUser,type AuthDB} from './auth';
@@ -14,9 +15,14 @@ export async function principal(request:Request,db:AuthDB){
 export type Principal=NonNullable<Awaited<ReturnType<typeof principal>>>;
 export function permitted(p:Principal,permission:Permission){return p.permissions.includes(permission)&&(permission==='account:read'||!!p.user.email_verified_at);}
 const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...(status===405?{'Allow':'GET'}:{})}});
-export async function protectedApi(request:Request,db:AuthDB,path:string,enabled:boolean){
+export async function protectedApi(request:Request,db:AuthDB,path:string,enabled:boolean,sourcingEnabled=false){
  if(!enabled)return json({error:'Account access is not yet enabled'},503);
  const p=await principal(request,db);if(!p)return json({error:'Authentication required'},401);
+ if(/^\/api\/(account|admin)\/sourcing(\/|$)/.test(path)){
+ const admin=permitted(p,'admin:overview');
+ if(!p.user.email_verified_at||(!admin&&!p.roles.includes('customer')))return json({error:'Verified customer or administrator account required'},403);
+ return sourcingApi(request,db,path,p.user.id,admin,sourcingEnabled);
+ }
  if(path==='/api/admin/category-options'&&request.method==='GET'){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
  const q=(new URL(request.url).searchParams.get('q')||'').trim().slice(0,100),like='%'+q.replace(/[!%_]/g,c=>'!'+c)+'%';
