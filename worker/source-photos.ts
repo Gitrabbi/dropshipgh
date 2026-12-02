@@ -1,10 +1,11 @@
 import {rate,type AuthDB} from './auth';
 const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
-const max=250*1024;
+export const MAX_SOURCE_PHOTO_BYTES=250*1024;
+const max=MAX_SOURCE_PHOTO_BYTES;
 // Base64 uses the existing string-only D1 adapter. Encode in small chunks to avoid argument limits.
 function encode(bytes:Uint8Array){let raw='';for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(raw);}
 function decode(value:string){return Uint8Array.from(atob(value),c=>c.charCodeAt(0));}
-function detect(b:Uint8Array){if(b.length>=4&&b[0]===255&&b[1]===216&&b[2]===255&&b[b.length-2]===255&&b[b.length-1]===217)return 'image/jpeg';if(b.length>=24&&[137,80,78,71,13,10,26,10].every((v,i)=>b[i]===v))return 'image/png';if(b.length>=16&&String.fromCharCode(...b.slice(0,4))==='RIFF'&&String.fromCharCode(...b.slice(8,12))==='WEBP')return 'image/webp';return null;}
+export function detect(b:Uint8Array){if(b.length>=4&&b[0]===255&&b[1]===216&&b[2]===255&&b[b.length-2]===255&&b[b.length-1]===217)return 'image/jpeg';if(b.length>=24&&[137,80,78,71,13,10,26,10].every((v,i)=>b[i]===v))return 'image/png';if(b.length>=16&&String.fromCharCode(...b.slice(0,4))==='RIFF'&&String.fromCharCode(...b.slice(8,12))==='WEBP')return 'image/webp';return null;}
 async function read(req:Request){const reader=req.body?.getReader();if(!reader)return null;const chunks:Uint8Array[]=[];let n=0;try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>max){await reader.cancel();return null;}chunks.push(value);}const bytes=new Uint8Array(n);let i=0;for(const chunk of chunks){bytes.set(chunk,i);i+=chunk.length;}return bytes;}catch{return null;}}
 export async function sourcePhotos(req:Request,db:AuthDB,path:string,actor:string,admin:boolean,enabled:boolean){
  if(!enabled)return json({error:'Reference photos are not enabled yet'},503);
@@ -39,4 +40,11 @@ export async function sourcePhotos(req:Request,db:AuthDB,path:string,actor:strin
  if(!inserted)return json({error:'Request is closed'},409);
  }catch{console.warn('SOURCE_PHOTO_WRITE_FAILED');return json({error:'Photo could not be attached; refresh and retry'},409);}
  return json({id:key,media_type:type,size_bytes:bytes.byteLength},201);
+}
+
+export function validateInlinePhoto(value:unknown):{media_type:string;size_bytes:number;image_base64:string}|null{
+ if(!value||typeof value!=='object'||Array.isArray(value))return null;
+ const p=value as Record<string,unknown>,encoded=p.image_base64,type=p.media_type;
+ if(typeof encoded!=='string'||typeof type!=='string'||!encoded.length||encoded.length>4*Math.ceil(max/3)||encoded.length%4!==0||!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))return null;
+ try{const bytes=decode(encoded);if(!bytes.length||bytes.length>max||detect(bytes)!==type||encode(bytes)!==encoded)return null;return {media_type:type,size_bytes:bytes.length,image_base64:encoded};}catch{return null;}
 }
