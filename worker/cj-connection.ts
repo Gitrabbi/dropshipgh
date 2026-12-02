@@ -41,18 +41,20 @@ export async function cjConnection(req:Request,db:AuthDB,c:CJConfig,actor:string
  if(req.headers.get('Origin')!==new URL(req.url).origin)return json({error:'Request origin not allowed'},403);
  if(!valid(c))return json({error:'Enable CJ and configure both Worker secrets first'},503);
  const time=now(),lease=crypto.randomUUID(),fp=await fingerprint(c);
- const acquired=await db.prepare("UPDATE cj_connection SET lease_id=?,lease_until=?,retry_after=? WHERE id=1 AND lease_until<=? AND retry_after<=? RETURNING id").bind(lease,time+75,time+15,time,time).first();
+ const acquired=await db.prepare("UPDATE cj_connection SET lease_id=?,lease_until=?,retry_after=? WHERE id=1 AND lease_until<=? AND retry_after<=? RETURNING id").bind(lease,time+120,time+15,time,time).first();
  if(!acquired)return json({error:'Connection test already running or cooling down. Retry shortly.'},429);
  try{
  const r=await row(db);let t:Tokens|null=null;
+ let lastCall=0;
+ const paced:typeof fetch=async(input,init)=>{const remaining=1100-(Date.now()-lastCall);if(remaining>0)await new Promise<void>(resolve=>setTimeout(resolve,remaining));lastCall=Date.now();return fetcher(input,init);};
  if(r.key_fingerprint===fp&&r.encrypted_tokens){try{t=await unseal(c,r.encrypted_tokens);}catch{t=null;}}
- async function issue(){return tokens(await cjCall('/authentication/getAccessToken',{apiKey:c.CJ_API_KEY!.trim()},undefined,fetcher));}
- async function renew(old:Tokens|null){if(old&&old.refreshExpiry>now()+60){try{return tokens(await cjCall('/authentication/refreshAccessToken',{refreshToken:old.refresh},undefined,fetcher));}catch(e){if(!(e instanceof CJError)||e.code!==1600003)throw e;}}return issue();}
+ async function issue(){return tokens(await cjCall('/authentication/getAccessToken',{apiKey:c.CJ_API_KEY!.trim()},undefined,paced));}
+ async function renew(old:Tokens|null){if(old&&old.refreshExpiry>now()+60){try{return tokens(await cjCall('/authentication/refreshAccessToken',{refreshToken:old.refresh},undefined,paced));}catch(e){if(!(e instanceof CJError)||e.code!==1600003)throw e;}}return issue();}
  if(!t||t.accessExpiry<=now()+60)t=await renew(t);
  async function persist(value:Tokens){const changed=await db.prepare('UPDATE cj_connection SET encrypted_tokens=?,key_fingerprint=?,access_expires_at=?,refresh_expires_at=? WHERE id=1 AND lease_id=? RETURNING id').bind(await seal(c,value),fp,value.accessExpiry,value.refreshExpiry,lease).first();if(!changed)throw Error('CJ lease lost');}
  await persist(t);
- let settings:any;try{settings=await cjCall('/setting/get',undefined,t.access,fetcher);}catch(e){if(!(e instanceof CJError)||e.code!==1600001)throw e;t=await renew(t);await persist(t);settings=await cjCall('/setting/get',undefined,t.access,fetcher);}
- if(settings.root==='NO_PERMISSION')throw new CJError(1600014,403);
+ let settings:any;try{settings=await cjCall('/setting/get',undefined,t.access,paced);}catch(e){if(!(e instanceof CJError)||e.code!==1600001)throw e;t=await renew(t);await persist(t);settings=await cjCall('/setting/get',undefined,t.access,paced);}
+ if(!settings||!['GENERAL','VIP','ADMIN'].includes(settings.root))throw new CJError(1600014,403);
  const sandbox=settings.isSandbox===true||settings.isSandbox===1?1:settings.isSandbox===false||settings.isSandbox===0?0:null;
  await db.batch([db.prepare('UPDATE cj_connection SET checked_at=?,sandbox=?,last_error=NULL,lease_id=NULL,lease_until=0 WHERE id=1 AND lease_id=?').bind(now(),sandbox,lease),db.prepare("INSERT INTO audit_events(id,actor_id,action,entity_type,entity_id) VALUES (?,?,'connection_test','integration','cj')").bind(crypto.randomUUID(),actor)]);
  return json(await cjStatus(db,c));
