@@ -6,7 +6,7 @@ const integer=(v:unknown,max:number):v is number=>typeof v==='number'&&Number.is
 async function payload(req:Request){if(req.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()!=='application/json')return null;const reader=req.body?.getReader();if(!reader)return null;let n=0,s='';const decoder=new TextDecoder();try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>16384){await reader.cancel();return null;}s+=decoder.decode(value,{stream:true});}const d=JSON.parse(s+decoder.decode());return d&&typeof d==='object'&&!Array.isArray(d)?d:null;}catch{return null;}}
 export async function manageSuppliers(req:Request,db:AuthDB,path:string,actor:string):Promise<Response>{
  if(path==='/api/admin/offer-options'&&req.method==='GET'){
- const q=(new URL(req.url).searchParams.get('q')||'').trim().slice(0,100),like='%'+q.replace(/[!%_]/g,'!$&')+'%';
+ const q=(new URL(req.url).searchParams.get('q')||'').trim().slice(0,100),like='%'+q.replace(/[!%_]/g,c=>'!'+c)+'%';
  const suppliers=await db.prepare("SELECT id,name,country_code,verification_status FROM suppliers WHERE name LIKE ? ESCAPE '!' OR id=? ORDER BY name,id LIMIT 100").bind(like,q).all();
  const variants=await db.prepare("SELECT v.id,v.sku,v.label,p.name AS product FROM product_variants v JOIN products p ON p.id=v.product_id WHERE p.name LIKE ? ESCAPE '!' OR v.sku LIKE ? ESCAPE '!' OR v.id=? ORDER BY p.name,v.sku LIMIT 100").bind(like,like,q).all();
  return reply({suppliers:suppliers.results,variants:variants.results});
