@@ -452,3 +452,21 @@ test('CJ connection restricts access and caches encrypted credentials without ex
  const redirectMock=async(url,init)=>{redirectCalls++;assert.equal(init.redirect,'manual');return new Response(null,{status:307,headers:{Location:'https://other.test/credentials'}});};
  const redirected=await cjConnection(testRequest(),env.DB,env,aid,redirectMock);assert.equal(redirected.status,502);assert.match((await redirected.json()).error,/redirect; credentials were not forwarded/);assert.equal(redirectCalls,1);
 }finally{db.close();}});
+
+test('CJ product normalization preserves ranges and authenticated transport reuses tokens',async()=>{const {db,env}=fixture();try{
+ db.exec(readFileSync(new URL('../migrations/0012_cj_connection.sql',import.meta.url),'utf8'));
+ const {normalizeCJ,normalizeCJPage}=(await import('../.test-build/worker/cj-products.js')).default;
+ const {cjProductCall}=(await import('../.test-build/worker/cj-connection.js')).default;
+ const item={id:'123',nameEn:'Test item',sku:'CJ123',bigImage:'https://cf.cjdropshipping.com/test.jpg',sellPrice:'2.50-4.00'};
+ const normalized=normalizeCJ(item);assert.equal(normalized.source_price_minor,null);assert.equal(normalized.source_price_display,'2.50-4.00');assert.equal(normalizeCJ({...item,sellPrice:'2.50'}).source_price_minor,250);
+ assert.equal(normalizeCJ({...item,bigImage:'https://evil.test/test.jpg'}).source_image_url,null);
+ assert.equal(normalizeCJPage({content:[{productList:[item]}],totalPages:2,totalRecords:21},1).has_more,true);
+ assert.equal(normalizeCJ({pid:'123',productNameEn:'Test',sellPrice:2.5},true).source_price_minor,250);
+ Object.assign(env,{CJ_ENABLED:'true',CJ_API_KEY:'test-key',CJ_TOKEN_ENCRYPTION_KEY:'cd'.repeat(32)});
+ const calls=[];const expiry=new Date(Date.now()+86400000).toISOString();
+ const mock=async(url,init)=>{calls.push(String(url));assert.equal(init.redirect,'manual');if(String(url).endsWith('/getAccessToken'))return Response.json({code:200,result:true,data:{accessToken:'access',refreshToken:'refresh',accessTokenExpiryDate:expiry,refreshTokenExpiryDate:expiry}});assert.equal(init.headers['CJ-Access-Token'],'access');return Response.json({code:200,result:true,data:{content:[{productList:[item]}]}});};
+ await cjProductCall(env.DB,env,'/product/listV2',new URLSearchParams({keyWord:'test & item',page:'1',size:'20'}),mock);assert.equal(calls.length,2);assert.match(calls[1],/keyWord=test\+%26\+item/);
+ db.exec('UPDATE cj_connection SET retry_after=0');
+ await cjProductCall(env.DB,env,'/product/listV2',new URLSearchParams({keyWord:'test'}),mock);assert.equal(calls.length,3);
+ const cache=db.prepare('SELECT encrypted_tokens FROM cj_connection').get();assert.ok(cache.encrypted_tokens&&!cache.encrypted_tokens.includes('refresh'));
+}finally{db.close();}});
