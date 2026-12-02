@@ -418,3 +418,33 @@ test('product imports are private, deduplicated, reviewed and transferred only a
  assert.equal((await (await call(base+'?q=test-123',admin)).json()).data[0].status,'catalogue_draft');
  assert.equal(db.prepare("SELECT count(*) AS n FROM audit_events WHERE entity_type='product_imports'").get().n,3);
 }finally{db.close();}});
+
+test('CJ connection restricts access and caches encrypted credentials without exposing tokens',async()=>{const {db,env}=fixture();try{
+ db.exec(readFileSync(new URL('../migrations/0012_cj_connection.sql',import.meta.url),'utf8'));
+ const {cjConnection}= (await import('../.test-build/worker/cj-connection.js')).default;
+ Object.assign(env,{AUTH_ENABLED:'true',REGISTRATION_ENABLED:'true'});
+ async function account(email){const r=await req(env,'register',{name:'QA',email,password:'A test password 123'});assert.equal(r.status,201);return r.headers.get('set-cookie').split(';')[0];}
+ const customer=await account('cj-customer@example.test'),admin=await account('cj-admin@example.test');
+ db.exec("UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP");
+ const aid=db.prepare("SELECT user_id FROM auth_credentials WHERE email='cj-admin@example.test'").get().user_id;
+ db.prepare("INSERT INTO user_roles VALUES (?,'admin')").run(aid);
+ const path='/api/admin/cj-connection';
+ const call=(cookie,method='GET')=>worker.default.fetch(new Request(origin+path,{method,headers:{Cookie:cookie,Origin:origin}}),env);
+ assert.equal((await call('')).status,401);
+ assert.equal((await call(customer)).status,403);
+ assert.equal((await (await call(admin)).json()).connection,'disabled');
+ Object.assign(env,{CJ_ENABLED:'true',CJ_API_KEY:'mock-api-key',CJ_TOKEN_ENCRYPTION_KEY:'ab'.repeat(32)});
+ assert.equal((await (await call(admin)).json()).connection,'test_required');
+ let calls=[];
+ const expiry=new Date(Date.now()+86400000).toISOString();
+ const mock=async(url,init)=>{calls.push(String(url));if(String(url).endsWith('/getAccessToken')){assert.equal(JSON.parse(init.body).apiKey,'mock-api-key');return Response.json({code:200,result:true,data:{accessToken:'mock-access-secret',refreshToken:'mock-refresh-secret',accessTokenExpiryDate:expiry,refreshTokenExpiryDate:expiry}});}assert.ok(String(url).endsWith('/setting/get'));assert.equal(init.headers['CJ-Access-Token'],'mock-access-secret');return Response.json({code:200,result:true,data:{root:'GENERAL',isSandbox:false}});};
+ const testRequest=()=>new Request(origin+path,{method:'POST',headers:{Origin:origin}});
+ assert.equal((await cjConnection(new Request(origin+path,{method:'POST',headers:{Origin:'https://other.test'}}),env.DB,env,aid,mock)).status,403);
+ const result=await cjConnection(testRequest(),env.DB,env,aid,mock);assert.equal(result.status,200);const response=await result.text();assert.equal(JSON.parse(response).connection,'connected');assert.ok(!response.includes('mock-access-secret')&&!response.includes('mock-refresh-secret')&&!response.includes('mock-api-key'));
+ const cache=db.prepare('SELECT * FROM cj_connection').get();assert.ok(cache.encrypted_tokens);assert.ok(!cache.encrypted_tokens.includes('mock-access-secret'));assert.equal(calls.length,2);
+ assert.equal((await cjConnection(testRequest(),env.DB,env,aid,mock)).status,429);
+ db.exec('UPDATE cj_connection SET retry_after=0');
+ const again=await cjConnection(testRequest(),env.DB,env,aid,mock);assert.equal(again.status,200);assert.equal(calls.length,3);
+ assert.equal((await (await call(admin)).json()).connection,'connected');
+ env.CJ_API_KEY='rotated-mock-key';assert.equal((await (await call(admin)).json()).connection,'test_required');
+}finally{db.close();}});
