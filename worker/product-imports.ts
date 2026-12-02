@@ -1,0 +1,54 @@
+import {body,type AuthDB} from './auth';
+import {normalizeImport,providers} from './import-providers';
+const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+type Existing={id:string;provider:string;external_id:string;title:string;description:string;category_id:string|null;supplier_id:string|null;status:string;revision:number;product_id:string|null};
+const statuses=['draft','reviewed','rejected','catalogue_draft'];
+export async function productImports(req:Request,db:AuthDB,path:string,actor:string):Promise<Response>{
+ if(path==='/api/admin/import-providers')return req.method==='GET'?json({data:providers}):json({error:'Method not allowed'},405);
+ const m=path.match(/^\/api\/admin\/product-imports(?:\/([a-zA-Z0-9_-]{1,100}))?(?:\/(transfer))?$/);
+ if(!m)return json({error:'Not found'},404);
+ const [,id,action]=m;
+ if(req.method==='GET'&&!action){
+ if(id){const row=await db.prepare('SELECT * FROM product_imports WHERE id=?').bind(id).first();return row?json({data:row}):json({error:'Not found'},404);}
+ const p=new URL(req.url).searchParams,provider=p.get('provider')||'',status=p.get('status')||'',q=(p.get('q')||'').trim(),offset=p.get('offset')||'0';
+ if((provider&&!providers.some(x=>x.id===provider))||(status&&!statuses.includes(status))||q.length>160||!/^\d+$/.test(offset)||Number(offset)>100000)return json({error:'Invalid filter'},400);
+ const like='%'+q.replace(/[!%_]/g,c=>'!'+c)+'%';
+ const rows=await db.prepare("SELECT i.*,c.name AS category_name,s.name AS supplier_name FROM product_imports i LEFT JOIN categories c ON c.id=i.category_id LEFT JOIN suppliers s ON s.id=i.supplier_id WHERE (?='' OR i.provider=?) AND (?='' OR i.status=?) AND (i.title LIKE ? ESCAPE '!' OR i.external_id LIKE ? ESCAPE '!') ORDER BY i.updated_at DESC,i.id LIMIT 26 OFFSET ?").bind(provider,provider,status,status,like,like,Number(offset)).all();
+ return json({data:rows.results.slice(0,25),pagination:{offset:Number(offset),has_more:rows.results.length>25}});
+ }
+ if(req.method!=='POST'&&req.method!=='PATCH')return json({error:'Method not allowed'},405);
+ if(req.headers.get('Origin')!==new URL(req.url).origin)return json({error:'Request origin not allowed'},403);
+ const d=await body(req,16384);if(!d)return json({error:'Invalid request'},400);
+ const old=id?await db.prepare('SELECT * FROM product_imports WHERE id=?').bind(id).first<Existing>():null;
+ if(id&&!old)return json({error:'Not found'},404);
+ if(old&&d.revision!==old.revision)return json({error:'Draft changed. Refresh before editing.'},409);
+ if(old?.status==='catalogue_draft')return json({error:'Already transferred to catalogue'},409);
+ if(action==='transfer'){
+ if(req.method!=='POST'||!old||old.status!=='reviewed'||!old.category_id||!old.supplier_id)return json({error:'Review the import and assign category and supplier first'},400);
+ const key=crypto.randomUUID(),slug='import-'+key;
+ // A conditional update followed by a trigger-free insert would risk orphan products.
+ // Insert and update in one batch; the NOT NULL guard below aborts the entire batch if the revision has changed.
+ try{
+ await db.batch([
+ db.prepare("INSERT INTO products(id,category_id,slug,name,description,status) SELECT ?,category_id,?,title,description,'draft' FROM product_imports WHERE id=? AND revision=? AND status='reviewed'").bind(key,slug,id,old.revision),
+ db.prepare("UPDATE product_imports SET product_id=?,status='catalogue_draft',actor_id=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND status='reviewed'").bind(key,actor,id,old.revision),
+ db.prepare("INSERT INTO audit_events(id,actor_id,action,entity_type,entity_id) SELECT ?,?,'import_draft','products',CASE WHEN EXISTS(SELECT 1 FROM product_imports WHERE id=? AND product_id=?) THEN ? ELSE NULL END").bind(crypto.randomUUID(),actor,id,key,key)
+ ]);
+ }catch{return json({error:'Transfer failed or draft changed. Refresh and retry.'},409);}
+ return json({product_id:key,status:'catalogue_draft'},201);
+ }
+ if((req.method==='POST'&&id)||(req.method==='PATCH'&&!id))return json({error:'Invalid resource path'},400);
+ const p=normalizeImport(d);if(!p)return json({error:'Check provider, product ID, HTTPS reference, title, currency and source price'},400);
+ if(old&&(old.provider!==p.provider||old.external_id!==p.external_id))return json({error:'Provider and external ID cannot be changed'},400);
+ const status=d.status??'draft',category=d.category_id||null,supplier=d.supplier_id||null,notes=typeof d.review_notes==='string'?d.review_notes.trim():'';
+ if(typeof status!=='string'||!['draft','reviewed','rejected'].includes(status)||notes.length>2000||(category!==null&&(typeof category!=='string'||category.length>100))||(supplier!==null&&(typeof supplier!=='string'||supplier.length>100)))return json({error:'Invalid review fields'},400);
+ if(category&&!await db.prepare('SELECT id FROM categories WHERE id=?').bind(category).first())return json({error:'Category not found'},400);
+ if(supplier&&!await db.prepare('SELECT id FROM suppliers WHERE id=?').bind(supplier).first())return json({error:'Supplier not found'},400);
+ if(status==='reviewed'&&(!category||!supplier||!notes||d.confirm_review!==true))return json({error:'Assign category and supplier, record review evidence and confirm review'},400);
+ const key=id||crypto.randomUUID();
+ try{
+ const changed=old?await db.prepare("UPDATE product_imports SET source_url=?,title=?,description=?,source_currency=?,source_price_minor=?,category_id=?,supplier_id=?,status=?,review_notes=?,actor_id=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND status<>'catalogue_draft' RETURNING id").bind(p.source_url,p.title,p.description,p.source_currency,p.source_price_minor,category,supplier,status,notes,actor,key,old.revision).first():await db.prepare("INSERT INTO product_imports(id,provider,external_id,source_url,title,description,source_currency,source_price_minor,category_id,supplier_id,status,review_notes,actor_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id").bind(key,p.provider,p.external_id,p.source_url,p.title,p.description,p.source_currency,p.source_price_minor,category,supplier,status,notes,actor).first();
+ if(!changed)return json({error:'Draft changed. Refresh and retry.'},409);
+ }catch{return json({error:'Import already exists or references are invalid. Search the register for the external product ID.'},409);}
+ return json({id:key,status},old?200:201);
+}
