@@ -158,14 +158,14 @@ test('operator-only provisioning is atomic, creates no usable password and close
  assert.throws(()=>db.prepare('INSERT INTO admin_recovery_provision(singleton,email,display_name) VALUES (1,?,?)').run('other@example.test','Other'));
  env.AUTH_ENABLED='true';assert.equal((await req(env,'login',{email:'owner@example.test',password:'Unknown password 123!'})).status,401);
 }finally{db.close();}});
-test('email recovery stores token hash, uses configured recipient, consumes token and revokes sessions',async()=>{const {db,env}=fixture();const original=globalThis.fetch;try{
+test('email recovery stores token hash, uses configured recipient, consumes token and revokes sessions',async()=>{const {db,env}=fixture();try{
  db.prepare('INSERT INTO admin_recovery_provision(singleton,email,display_name) VALUES (1,?,?)').run('owner@example.test','Owner');
- Object.assign(env,{PASSWORD_RECOVERY_ENABLED:'true',RESEND_API_KEY:'test-key',RECOVERY_FROM_EMAIL:'test@dropshipgh.com',RECOVERY_ORIGIN:'https://dropshipgh.com'});
- let sent;globalThis.fetch=async (url,options)=>{assert.equal(url,'https://api.resend.com/emails');sent=JSON.parse(options.body);return new Response('{}',{status:200});};
+ Object.assign(env,{PASSWORD_RECOVERY_ENABLED:'true',RECOVERY_FROM_EMAIL:'test@dropshipgh.com',RECOVERY_ORIGIN:'https://dropshipgh.com'});
+ let sent;env.EMAIL={async send(message){sent=message;return {messageId:'test-message'};}};
  const origin='https://dropshipgh.com';
  const post=(path,data,cookie='')=>worker.default.fetch(new Request(origin+'/api/auth/'+path,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',Cookie:cookie},body:JSON.stringify(data)}),env);
  assert.equal((await post('forgot-password',{email:'owner@example.test'})).status,200);
- assert.deepEqual(sent.to,['owner@example.test']);const token=sent.text.match(/#token=([a-f0-9]{64})/)[1];
+ assert.equal(sent.to,'owner@example.test');assert.equal(sent.from,'test@dropshipgh.com');const token=sent.text.match(/#token=([a-f0-9]{64})/)[1];
  assert.notEqual(db.prepare('SELECT token_hash FROM auth_password_resets').get().token_hash,token);
  assert.equal((await post('reset-password',{token,password:'New unique password 123!'})).status,200);
  assert.equal(db.prepare('SELECT count(*) AS n FROM auth_password_resets').get().n,0);
@@ -178,4 +178,4 @@ test('email recovery stores token hash, uses configured recipient, consumes toke
  assert.equal(db.prepare('SELECT count(*) AS n FROM auth_sessions').get().n,0);
  assert.equal((await post('login',{email:'owner@example.test',password:'New unique password 123!'})).status,401);
  assert.equal((await post('login',{email:'owner@example.test',password:'Updated unique password 123!'})).status,200);
-}finally{globalThis.fetch=original;db.close();}});
+}finally{db.close();}});
