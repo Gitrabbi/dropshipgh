@@ -179,3 +179,46 @@ test('email recovery stores token hash, uses configured recipient, consumes toke
  assert.equal((await post('login',{email:'owner@example.test',password:'New unique password 123!'})).status,401);
  assert.equal((await post('login',{email:'owner@example.test',password:'Updated unique password 123!'})).status,200);
 }finally{db.close();}});
+
+test('starter taxonomy is repeatable and preserves operator records',async()=>{const {db,env}=fixture();try{
+ db.exec("INSERT INTO categories(id,slug,name,active) VALUES ('custom','electronics','Custom electronics',0)");
+ const migration=readFileSync(new URL('../migrations/0005_catalogue_categories.sql',import.meta.url),'utf8');
+ db.exec(migration);db.exec(migration);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM categories').get().n,6);
+ assert.equal(db.prepare("SELECT name FROM categories WHERE slug='electronics'").get().name,'Custom electronics');
+ assert.equal(db.prepare('SELECT count(*) AS n FROM products').get().n,0);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM suppliers').get().n,0);
+ const publicCategories=await worker.default.fetch(new Request(origin+'/api/categories'),env);
+ assert.equal((await publicCategories.json()).data.length,5);
+}finally{db.close();}});
+test('admin catalogue lifecycle from starter category to eligible public offer and withdrawal',async()=>{const {db,env}=fixture();try{
+ db.exec(readFileSync(new URL('../migrations/0005_catalogue_categories.sql',import.meta.url),'utf8'));
+ env.AUTH_ENABLED='true';env.REGISTRATION_ENABLED='true';
+ const reg=await req(env,'register',{name:'QA operator',email:'catalogue-qa@example.test',password:'A test password 123'});
+ assert.equal(reg.status,201);
+ const cookie=reg.headers.get('set-cookie').split(';')[0],id=db.prepare('SELECT id FROM user_profiles').get().id;
+ const read=(path,authenticated=true)=>worker.default.fetch(new Request(origin+path,{headers:authenticated?{Cookie:cookie}:{}}),env);
+ const write=(path,data,method='POST')=>worker.default.fetch(new Request(origin+path,{method,headers:{Cookie:cookie,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(data)}),env);
+ assert.equal((await read('/api/admin/category-options',false)).status,401);
+ assert.equal((await read('/api/admin/category-options')).status,403);
+ db.prepare("INSERT INTO user_roles VALUES (?,'admin')").run(id);
+ db.prepare("UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP WHERE user_id=?").run(id);
+ const choices=await (await read('/api/admin/category-options?q=electronics')).json();
+ assert.equal(choices.data.length,1);
+ assert.equal((await (await read('/api/admin/category-options?q=%25')).json()).data.length,0);
+ const product={name:'QA product',slug:'qa-product',category_id:choices.data[0].id,description:'Isolated test fixture',status:'draft'};
+ const pr=await write('/api/admin/products',product);assert.equal(pr.status,201);const pid=(await pr.json()).id;
+ const vr=await write('/api/admin/variants',{product_id:pid,sku:'QA-1',label:'Standard',active:true,options:{}});assert.equal(vr.status,201);const vid=(await vr.json()).id;
+ const supplier={name:'QA supplier',country_code:'GH',verification_status:'pending'};
+ const sr=await write('/api/admin/suppliers',supplier);assert.equal(sr.status,201);const sid=(await sr.json()).id;
+ const offer={supplier_id:sid,variant_id:vid,supplier_sku:'QA-OFFER',dispatch_country:'GH',source_region:'local',price_pesewas:12345,stock_status:'in_stock',stock_quantity:3,delivery_min_days:1,delivery_max_days:3,status:'active',confirm_review:true};
+ assert.equal((await write('/api/admin/offers',offer)).status,400);
+ assert.equal((await write('/api/admin/suppliers/'+sid,{...supplier,verification_status:'verified',confirm_review:true},'PATCH')).status,200);
+ assert.equal((await write('/api/admin/offers',offer)).status,201);
+ assert.equal((await read('/api/products/qa-product',false)).status,404);
+ assert.equal((await write('/api/admin/products/'+pid,{...product,status:'active'},'PATCH')).status,200);
+ const detail=await read('/api/products/qa-product',false);assert.equal(detail.status,200);assert.equal((await detail.json()).data.offers[0].price_pesewas,12345);
+ assert.equal((await write('/api/admin/suppliers/'+sid,{...supplier,verification_status:'suspended'},'PATCH')).status,200);
+ assert.equal((await read('/api/products/qa-product',false)).status,404);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM audit_events WHERE actor_id=?').get(id).n,7);
+}finally{db.close();}});

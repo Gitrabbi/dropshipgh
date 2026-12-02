@@ -17,6 +17,12 @@ const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,
 export async function protectedApi(request:Request,db:AuthDB,path:string,enabled:boolean){
  if(!enabled)return json({error:'Account access is not yet enabled'},503);
  const p=await principal(request,db);if(!p)return json({error:'Authentication required'},401);
+ if(path==='/api/admin/category-options'&&request.method==='GET'){
+ if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
+ const q=(new URL(request.url).searchParams.get('q')||'').trim().slice(0,100),like='%'+q.replace(/[!%_]/g,c=>'!'+c)+'%';
+ const rows=await db.prepare("SELECT id,name,slug,active FROM categories WHERE name LIKE ? ESCAPE '!' OR slug LIKE ? ESCAPE '!' OR id=? ORDER BY name,id LIMIT 100").bind(like,like,q).all();
+ return json({data:rows.results});
+ }
  if(/^\/api\/admin\/(products|categories|variants|specifications)(\/|$)/.test(path)&&(request.method!=='GET'||/^\/api\/admin\/(products|categories)\//.test(path))){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
  return manageCatalogue(request,db,path,p.user.id);
