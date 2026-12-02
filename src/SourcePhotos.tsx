@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 const MAX_BYTES=250*1024;
-async function compress(file:File):Promise<Blob>{
+export async function compress(file:File):Promise<Blob>{
  if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>20*1024*1024||!file.size)throw Error('Choose JPEG, PNG or WebP, up to 20 MB before compression.');
  const url=URL.createObjectURL(file);
  try{
