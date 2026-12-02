@@ -1,0 +1,42 @@
+import {body,rate,type AuthDB} from './auth';
+const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+const str=(v:unknown,n:number)=>typeof v==='string'&&v.trim().length<=n?v.trim():null;
+const transitions:Record<string,string[]>={submitted:['reviewing','cancelled'],reviewing:['needs_information','sourcing','closed','cancelled'],needs_information:['reviewing','cancelled','closed'],sourcing:['needs_information','closed','cancelled'],closed:[],cancelled:[]};
+export async function sourcingApi(req:Request,db:AuthDB,path:string,actor:string,admin:boolean,enabled:boolean):Promise<Response>{
+ if(!enabled)return json({error:'Sourcing requests are not enabled yet'},503);
+ const m=path.match(/^\/api\/(account|admin)\/sourcing(?:\/([a-zA-Z0-9_-]{1,100}))?$/);
+ if(!m)return json({error:'Not found'},404);
+ const id=m[2],isAdmin=m[1]==='admin';
+ if(isAdmin&&!admin)return json({error:'Forbidden'},403);
+ const fields='id,requester_id,title,description,reference_url,quantity,budget_pesewas,delivery_area,source_preference,status,customer_message,revision,created_at,updated_at';
+ if(req.method==='GET'){
+ if(id){const row=await db.prepare('SELECT '+fields+' FROM sourcing_requests WHERE id=?'+(isAdmin?'':' AND requester_id=?')).bind(...(isAdmin?[id]:[id,actor])).first();return row?json({data:row}):json({error:'Not found'},404);}
+ const p=new URL(req.url).searchParams,raw=p.get('offset')||'0',status=p.get('status')||'';
+ if(!/^\d+$/.test(raw)||Number(raw)>100000||(status&&!Object.hasOwn(transitions,status)))return json({error:'Invalid filters'},400);
+ const rows=await db.prepare('SELECT '+fields+' FROM sourcing_requests WHERE '+(isAdmin?'1=1':'requester_id=?')+' AND (?=\'\' OR status=?) ORDER BY created_at DESC,id DESC LIMIT 26 OFFSET ?').bind(...(isAdmin?[]:[actor]),status,status,Number(raw)).all();
+ return json({data:rows.results.slice(0,25),pagination:{offset:Number(raw),limit:25,has_more:rows.results.length>25}});
+ }
+ if(req.method!=='POST'&&req.method!=='PATCH')return json({error:'Method not allowed'},405);
+ if(req.headers.get('Origin')!==new URL(req.url).origin)return json({error:'Request origin not allowed'},403);
+ const d=await body(req);if(!d)return json({error:'Invalid request'},400);
+ if(!isAdmin&&req.method==='POST'&&!id){
+ if(!await rate(db,'sourcing:submit:'+actor,5))return json({error:'Submission limit reached. Try again later.'},429);
+ const title=str(d.title,120),description=str(d.description,3000),area=str(d.delivery_area,120),quantity=d.quantity,budget=d.budget_pesewas??null,preference=d.source_preference??'either';
+ const rawUrl=d.reference_url??'';let url:string|null=null;
+ if(typeof rawUrl!=='string'||rawUrl.length>2048)return json({error:'Invalid reference link'},400);
+ if(rawUrl.trim()){try{const u=new URL(rawUrl.trim());if(u.protocol!=='https:'||u.username||u.password)throw Error();url=u.href;if(url.length>2048)throw Error();}catch{return json({error:'Use a valid HTTPS product link without credentials'},400);}}
+ if(!title||!description||!area||!Number.isInteger(quantity)||quantity<1||quantity>100000||!(budget===null||(Number.isSafeInteger(budget)&&budget>=0&&budget<=100000000000))||!['local','international','either'].includes(preference))return json({error:'Check title, description, quantity, total budget, delivery area and sourcing preference'},400);
+ const key=crypto.randomUUID();await db.prepare('INSERT INTO sourcing_requests(id,requester_id,title,description,reference_url,quantity,budget_pesewas,delivery_area,source_preference) VALUES (?,?,?,?,?,?,?,?,?)').bind(key,actor,title,description,url,quantity,budget,area,preference).run();
+ return json({id:key,status:'submitted'},201);
+ }
+ if(req.method!=='PATCH'||!id)return json({error:'Method not allowed'},405);
+ const old=await db.prepare('SELECT status,revision,requester_id FROM sourcing_requests WHERE id=?'+(isAdmin?'':' AND requester_id=?')).bind(...(isAdmin?[id]:[id,actor])).first<{status:string;revision:number;requester_id:string}>();
+ if(!old)return json({error:'Not found'},404);
+ const status=d.status,message=isAdmin?str(d.customer_message??'',2000):null;
+ if(d.revision!==old.revision)return json({error:'Request changed. Refresh before editing.'},409);
+ if(typeof status!=='string'||!transitions[old.status]?.includes(status)||(!isAdmin&&status!=='cancelled')||(isAdmin&&message===null))return json({error:'Invalid status transition'},400);
+ // Conditional update and audit trigger share the same statement, including concurrent writes.
+ const changed=await db.prepare("UPDATE sourcing_requests SET status=?,customer_message=CASE WHEN ?=1 THEN ? ELSE customer_message END,last_actor_id=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? RETURNING id").bind(status,+isAdmin,message??'',actor,id,old.revision).first();
+ if(!changed)return json({error:'Request changed. Refresh before editing.'},409);
+ return json({id,status,revision:old.revision+1});
+}
