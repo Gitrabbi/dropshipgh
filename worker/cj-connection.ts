@@ -1,0 +1,60 @@
+import type {AuthDB} from './auth';
+export type CJConfig={CJ_API_KEY?:string;CJ_TOKEN_ENCRYPTION_KEY?:string;CJ_ENABLED?:string};
+type Cache={encrypted_tokens:string|null;key_fingerprint:string|null;access_expires_at:number|null;refresh_expires_at:number|null;checked_at:number|null;sandbox:number|null;lease_id:string|null;lease_until:number;retry_after:number;last_error:string|null};
+type Tokens={access:string;refresh:string;accessExpiry:number;refreshExpiry:number};
+const base='https://developers.cjdropshipping.com/api2.0/v1';
+const now=()=>Math.floor(Date.now()/1000);
+const encoder=new TextEncoder(),decoder=new TextDecoder();
+const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+const hex=(b:Uint8Array)=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
+const bytes=(s:string)=>Uint8Array.from(s.match(/../g)||[],v=>parseInt(v,16));
+const b64=(b:Uint8Array)=>btoa(String.fromCharCode(...b));
+const unb64=(s:string)=>Uint8Array.from(atob(s),v=>v.charCodeAt(0));
+const valid=(c:CJConfig)=>c.CJ_ENABLED==='true'&&typeof c.CJ_API_KEY==='string'&&c.CJ_API_KEY.trim().length>0&&c.CJ_API_KEY.trim().length<=200&&/^[a-fA-F0-9]{64}$/.test(c.CJ_TOKEN_ENCRYPTION_KEY||'');
+async function fingerprint(c:CJConfig){return hex(new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(c.CJ_API_KEY!.trim()+'\n'+c.CJ_TOKEN_ENCRYPTION_KEY!.toLowerCase()))));}
+async function encryptionKey(c:CJConfig){return crypto.subtle.importKey('raw',bytes(c.CJ_TOKEN_ENCRYPTION_KEY!),{name:'AES-GCM'},false,['encrypt','decrypt']);}
+async function seal(c:CJConfig,t:Tokens){const iv=crypto.getRandomValues(new Uint8Array(12));const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv},await encryptionKey(c),encoder.encode(JSON.stringify(t)));return b64(iv)+'.'+b64(new Uint8Array(encrypted));}
+async function unseal(c:CJConfig,s:string):Promise<Tokens>{const [iv,data]=s.split('.');return JSON.parse(decoder.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(iv)},await encryptionKey(c),unb64(data))));}
+class CJError extends Error{constructor(public code:number,public status:number){super('CJ request failed');}}
+async function cjCall(path:'/authentication/getAccessToken'|'/authentication/refreshAccessToken'|'/setting/get',payload?:Record<string,string>,token?:string,fetcher:typeof fetch=fetch){
+ let r:Response;try{r=await fetcher(base+path,{method:payload?'POST':'GET',headers:{'Accept':'application/json',...(payload?{'Content-Type':'application/json'}:{}),...(token?{'CJ-Access-Token':token}:{})},...(payload?{body:JSON.stringify(payload)}:{}),redirect:'error',signal:AbortSignal.timeout(12000)});}catch{throw new CJError(0,502);}
+ let data:any;try{data=await r.json();}catch{throw new CJError(0,r.status===429?429:502);}
+ if(!r.ok||data?.result!==true||![0,200].includes(data.code)||!data.data)throw new CJError(Number.isSafeInteger(data?.code)?data.code:0,r.status);
+ return data.data;
+}
+function tokens(d:any):Tokens{
+ const accessExpiry=Math.floor(Date.parse(d?.accessTokenExpiryDate)/1000),refreshExpiry=Math.floor(Date.parse(d?.refreshTokenExpiryDate)/1000);
+ if(typeof d?.accessToken!=='string'||!d.accessToken.length||d.accessToken.length>4096||typeof d?.refreshToken!=='string'||!d.refreshToken.length||d.refreshToken.length>4096||!Number.isSafeInteger(accessExpiry)||!Number.isSafeInteger(refreshExpiry)||accessExpiry<=now()||refreshExpiry<=now())throw new CJError(0,502);
+ return {access:d.accessToken,refresh:d.refreshToken,accessExpiry,refreshExpiry};
+}
+async function row(db:AuthDB){const r=await db.prepare('SELECT * FROM cj_connection WHERE id=1').first<Cache>();if(!r)throw Error('CJ cache migration missing');return r;}
+export async function cjStatus(db:AuthDB,c:CJConfig){
+ if(c.CJ_ENABLED!=='true')return {connection:'disabled'};
+ if(!valid(c))return {connection:'configuration_required'};
+ const r=await row(db),matches=r.key_fingerprint===await fingerprint(c);
+ return {connection:matches&&r.checked_at&&r.access_expires_at&&r.access_expires_at>now()&&!r.last_error?'connected':matches&&r.last_error?'test_failed':'test_required',checked_at:matches?r.checked_at:null,access_expires_at:matches?r.access_expires_at:null,refresh_expires_at:matches?r.refresh_expires_at:null,sandbox:matches&&r.sandbox!==null?!!r.sandbox:null,last_error:matches?r.last_error:null};
+}
+function safeError(e:unknown){if(e instanceof CJError){if(e.status===429||e.code===1600200)return 'CJ rate limit reached. Retry later.';if(e.code===16900500)return 'CJ API points exhausted. Check your CJ account.';if(e.code===1600014)return 'CJ API access disabled. Check authorization.';if(e.code===1600001||e.code===1601000)return 'CJ authentication failed. Check the API key.';return 'CJ request failed'+(e.code?' (code '+e.code+')':'')+'.';}return 'Connection test failed. Check Worker configuration and try again.';}
+export async function cjConnection(req:Request,db:AuthDB,c:CJConfig,actor:string,fetcher:typeof fetch=fetch):Promise<Response>{
+ if(req.method==='GET')return json(await cjStatus(db,c));
+ if(req.method!=='POST')return json({error:'Method not allowed'},405);
+ if(req.headers.get('Origin')!==new URL(req.url).origin)return json({error:'Request origin not allowed'},403);
+ if(!valid(c))return json({error:'Enable CJ and configure both Worker secrets first'},503);
+ const time=now(),lease=crypto.randomUUID(),fp=await fingerprint(c);
+ const acquired=await db.prepare("UPDATE cj_connection SET lease_id=?,lease_until=?,retry_after=? WHERE id=1 AND lease_until<=? AND retry_after<=? RETURNING id").bind(lease,time+75,time+15,time,time).first();
+ if(!acquired)return json({error:'Connection test already running or cooling down. Retry shortly.'},429);
+ try{
+ const r=await row(db);let t:Tokens|null=null;
+ if(r.key_fingerprint===fp&&r.encrypted_tokens){try{t=await unseal(c,r.encrypted_tokens);}catch{t=null;}}
+ async function issue(){return tokens(await cjCall('/authentication/getAccessToken',{apiKey:c.CJ_API_KEY!.trim()},undefined,fetcher));}
+ async function renew(old:Tokens|null){if(old&&old.refreshExpiry>now()+60){try{return tokens(await cjCall('/authentication/refreshAccessToken',{refreshToken:old.refresh},undefined,fetcher));}catch(e){if(!(e instanceof CJError)||e.code!==1600003)throw e;}}return issue();}
+ if(!t||t.accessExpiry<=now()+60)t=await renew(t);
+ async function persist(value:Tokens){const changed=await db.prepare('UPDATE cj_connection SET encrypted_tokens=?,key_fingerprint=?,access_expires_at=?,refresh_expires_at=? WHERE id=1 AND lease_id=? RETURNING id').bind(await seal(c,value),fp,value.accessExpiry,value.refreshExpiry,lease).first();if(!changed)throw Error('CJ lease lost');}
+ await persist(t);
+ let settings:any;try{settings=await cjCall('/setting/get',undefined,t.access,fetcher);}catch(e){if(!(e instanceof CJError)||e.code!==1600001)throw e;t=await renew(t);await persist(t);settings=await cjCall('/setting/get',undefined,t.access,fetcher);}
+ if(settings.root==='NO_PERMISSION')throw new CJError(1600014,403);
+ const sandbox=settings.isSandbox===true||settings.isSandbox===1?1:settings.isSandbox===false||settings.isSandbox===0?0:null;
+ await db.batch([db.prepare('UPDATE cj_connection SET checked_at=?,sandbox=?,last_error=NULL,lease_id=NULL,lease_until=0 WHERE id=1 AND lease_id=?').bind(now(),sandbox,lease),db.prepare("INSERT INTO audit_events(id,actor_id,action,entity_type,entity_id) VALUES (?,?,'connection_test','integration','cj')").bind(crypto.randomUUID(),actor)]);
+ return json(await cjStatus(db,c));
+ }catch(e){const message=safeError(e);await db.prepare('UPDATE cj_connection SET last_error=?,key_fingerprint=?,checked_at=NULL,sandbox=NULL,lease_id=NULL,lease_until=0,retry_after=? WHERE id=1 AND lease_id=?').bind(message,fp,now()+60,lease).run();return json({error:message},502);}
+}
