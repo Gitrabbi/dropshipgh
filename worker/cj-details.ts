@@ -43,8 +43,8 @@ export async function cjDetails(req:Request,db:AuthDB,c:CJConfig,path:string,act
  try{
  await db.batch([
  db.prepare("UPDATE product_imports SET revision=revision+1,status='draft',actor_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? AND product_id IS NULL AND status<>'rejected'").bind(actor,key,item.revision),
- db.prepare("INSERT INTO cj_import_details(import_id,snapshot_json,actor_id) SELECT id,?,? FROM product_imports WHERE id=? AND revision=? AND product_id IS NULL AND status='draft' ON CONFLICT(import_id) DO UPDATE SET snapshot_json=excluded.snapshot_json,actor_id=excluded.actor_id,revision=cj_import_details.revision+1,fetched_at=CURRENT_TIMESTAMP").bind(data,actor,key,item.revision+1),
- db.prepare("INSERT INTO audit_events(id,actor_id,action,entity_type,entity_id) VALUES (?,?,'enrich_guard','product_imports',CASE WHEN changes()=1 THEN ? ELSE NULL END)").bind(crypto.randomUUID(),actor,key)
+ db.prepare("INSERT INTO audit_events(id,actor_id,action,entity_type,entity_id) VALUES (?,?,'enrich_guard','product_imports',CASE WHEN changes()=1 THEN ? ELSE NULL END)").bind(crypto.randomUUID(),actor,key),
+ db.prepare("INSERT INTO cj_import_details(import_id,snapshot_json,actor_id) VALUES (?,?,?) ON CONFLICT(import_id) DO UPDATE SET snapshot_json=excluded.snapshot_json,actor_id=excluded.actor_id,revision=cj_import_details.revision+1,fetched_at=CURRENT_TIMESTAMP").bind(key,data,actor)
  ]);
  }catch{return json({error:'Draft changed or enrichment could not be saved. Refresh and retry.'},409);}
  return json({data:snap,variant_count:snap.variants.length,image_count:snap.images.length},200);
