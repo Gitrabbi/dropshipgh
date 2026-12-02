@@ -7,11 +7,13 @@ export function safeCJImage(v:unknown){if(typeof v!=='string'||v.length>2048)ret
 function numeric(v:unknown){if(typeof v!=='number'&&!(typeof v==='string'&&/^\d+(?:\.\d+)?$/.test(v)))return null;const n=Number(v);return Number.isFinite(n)&&n>=0&&n<=1e9?n:null;}
 function price(v:unknown){const n=numeric(v);return n===null?null:String(v);}
 function plain(v:unknown,max=16000){return str(v,100000).replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ').replace(/<\/(p|div|li|h[1-6])\s*>|<br\s*\/?\s*>/gi,'\n').replace(/<[^>]*>/g,' ').replace(/&nbsp;/gi,' ').replace(/&amp;/gi,'&').replace(/&lt;/gi,'<').replace(/&gt;/gi,'>').replace(/&quot;/gi,'"').replace(/&#39;/gi,"'").trim().slice(0,max);}
-export function normalizeCJDetails(raw:any){
+export type CJVariant={vid:string;sku:string;label:string;image:string|null;price_usd:string|null;weight_g:number|null;length_mm:number|null;width_mm:number|null;height_mm:number|null;standard:string;unit:string;combined:boolean};
+export type CJDetailSnapshot={pid:string;title:string;sku:string;description:string;images:string[];category:string;unit:string;weight_g:number|null;variants:CJVariant[]};
+export function normalizeCJDetails(raw:any):CJDetailSnapshot{
  if(!id(raw?.pid)||!str(raw.productNameEn)||!Array.isArray(raw.variants))throw Error('CJ did not return complete product details');
  if(raw.variants.length>150)throw Error('Product exceeds the 150-variant review limit');
  const seen=new Set<string>();
- const variants=raw.variants.map((v:any)=>{
+ const variants:CJVariant[]=raw.variants.map((v:any):CJVariant=>{
  if(!id(v?.vid)||(v.pid!=null&&v.pid!==raw.pid)||seen.has(v.vid))throw Error('CJ returned missing, duplicate or mismatched variant identity');
  seen.add(v.vid);
  return {vid:v.vid,sku:str(v.variantSku),label:str(v.variantKey)||str(v.variantNameEn)||str(v.variantSku)||v.vid,image:safeCJImage(v.variantImage),price_usd:price(v.variantSellPrice),weight_g:numeric(v.variantWeight),length_mm:numeric(v.variantLength),width_mm:numeric(v.variantWidth),height_mm:numeric(v.variantHeight),standard:plain(v.variantStandard,1000),unit:str(v.variantUnit,80),combined:Number(v.combineNum)>0||(Array.isArray(v.combineVariants)&&v.combineVariants.length>0)};

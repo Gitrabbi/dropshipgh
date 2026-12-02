@@ -1,3 +1,4 @@
+import type {CJDetailSnapshot} from './cj-details';
 import {body,type AuthDB,type AuthStatement} from './auth';
 import {normalizeImport,providers} from './import-providers';
 const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
@@ -30,7 +31,7 @@ export async function productImports(req:Request,db:AuthDB,path:string,actor:str
  if(old.provider==='cj'){
  const detail=await db.prepare('SELECT snapshot_json FROM cj_import_details WHERE import_id=?').bind(id).first<{snapshot_json:string}>();
  if(!detail)return json({error:'Fetch CJ product details before transferring this draft'},400);
- const snapshot=JSON.parse(detail.snapshot_json) as ReturnType<typeof import('./cj-details').normalizeCJDetails>;
+ const snapshot=JSON.parse(detail.snapshot_json) as CJDetailSnapshot;
  if(!snapshot.variants.length||snapshot.variants.every(v=>v.combined))return json({error:'No supported individual variants are available'},400);
  for(const v of snapshot.variants.filter(v=>!v.combined)){
  const variant=crypto.randomUUID();
