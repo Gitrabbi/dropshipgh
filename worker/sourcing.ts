@@ -36,7 +36,7 @@ export async function sourcingApi(req:Request,db:AuthDB,path:string,actor:string
  if(d.revision!==old.revision)return json({error:'Request changed. Refresh before editing.'},409);
  if(typeof status!=='string'||!transitions[old.status]?.includes(status)||(!isAdmin&&status!=='cancelled')||(isAdmin&&message===null))return json({error:'Invalid status transition'},400);
  // Conditional update and audit trigger share the same statement, including concurrent writes.
- const changed=await db.prepare("UPDATE sourcing_requests SET status=?,customer_message=CASE WHEN ?=1 THEN ? ELSE customer_message END,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? RETURNING id").bind(status,+isAdmin,message??'',id,old.revision).first();
+ const changed=await db.prepare("UPDATE sourcing_requests SET status=?,customer_message=CASE WHEN ?=1 THEN ? ELSE customer_message END,last_actor_id=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? RETURNING id").bind(status,+isAdmin,message??'',actor,id,old.revision).first();
  if(!changed)return json({error:'Request changed. Refresh before editing.'},409);
  return json({id,status,revision:old.revision+1});
 }
