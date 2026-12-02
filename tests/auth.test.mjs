@@ -348,3 +348,39 @@ test('internal supplier comparison protects commercial evidence and selects only
  assert.equal(db.prepare("SELECT count(*) AS n FROM audit_events WHERE entity_type='sourcing_candidates'").get().n,3);
  assert.equal(db.prepare('SELECT count(*) AS n FROM orders').get().n,0);
 }finally{db.close();}});
+
+test('TrueCost computes authoritative totals, checks access and invalidates changed cost basis',async()=>{const {db,env}=fixture();try{
+ for(const name of ['0006_sourcing_requests.sql','0009_sourcing_candidates.sql','0010_truecost.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+ Object.assign(env,{AUTH_ENABLED:'true',REGISTRATION_ENABLED:'true',SOURCING_ENABLED:'true'});
+ async function account(email){const r=await req(env,'register',{name:'QA',email,password:'A test password 123'});assert.equal(r.status,201);return r.headers.get('set-cookie').split(';')[0];}
+ const customer=await account('cost-customer@example.test'),admin=await account('cost-admin@example.test');
+ db.exec("UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP");
+ const owner=db.prepare("SELECT user_id FROM auth_credentials WHERE email='cost-customer@example.test'").get().user_id;
+ const aid=db.prepare("SELECT user_id FROM auth_credentials WHERE email='cost-admin@example.test'").get().user_id;
+ db.prepare("INSERT INTO user_roles VALUES (?,'admin')").run(aid);
+ db.prepare("INSERT INTO sourcing_requests(id,requester_id,title,description,quantity,delivery_area,budget_pesewas) VALUES ('r1',?,'Part','Dimensions',5,'Tema',100000)").run(owner);
+ db.exec("INSERT INTO suppliers(id,name,country_code,verification_status) VALUES ('s1','Verified','GH','verified')");
+ db.prepare("INSERT INTO sourcing_candidates(id,request_id,supplier_id,product_name,dispatch_country,unit_price_pesewas,minimum_quantity,actor_id) VALUES ('c1','r1','s1','Model','GH',10000,1,?)").run(aid);
+ const base='/api/admin/sourcing/r1/candidates/c1/truecost';
+ const call=(cookie,data,site=origin,path=base)=>worker.default.fetch(new Request(origin+path,{method:data===undefined?'GET':'POST',headers:{Cookie:cookie,Origin:site,'Content-Type':'application/json'},...(data===undefined?{}:{body:JSON.stringify(data)})}),env);
+ const inputs={freight:5000,insurance:1000,duty:2000,import_taxes:3000,handling:1000,local_delivery:2000,other_cost:1000,service_fee:2000,customer_tax:3000,markup_bps:1000,basis:'Documented test charges'};
+ const payload={inputs,candidate_revision:0,request_revision:0,revision:null,totals:{selling_pesewas:1}};
+ assert.equal((await call('')).status,401);
+ assert.equal((await call(customer)).status,403);
+ assert.equal((await call(admin,payload,'https://other.test')).status,403);
+ assert.equal((await call(admin,{...payload,inputs:{...inputs,freight:-1}})).status,400);
+ assert.equal((await call(admin,{...payload,inputs:{...inputs,basis:''}})).status,400);
+ assert.equal((await call(admin)).status,200);
+ const created=await call(admin,payload);assert.equal(created.status,201);const result=await created.json();
+ assert.deepEqual(result.totals,{goods_pesewas:50000,landed_pesewas:65000,profit_pesewas:6500,service_fee_pesewas:2000,before_tax_pesewas:73500,customer_tax_pesewas:3000,selling_pesewas:76500,landed_unit_pesewas:13000,selling_unit_pesewas:15300});
+ assert.equal((await call(admin,payload)).status,409);
+ db.exec("UPDATE sourcing_candidates SET unit_price_pesewas=11000,revision=1 WHERE id='c1'");
+ const stale=await (await call(admin)).json();assert.equal(stale.estimate.stale,true);
+ assert.equal((await call(admin,{...payload,revision:0})).status,409);
+ const updated=await call(admin,{...payload,candidate_revision:1,revision:0});assert.equal(updated.status,200);
+ assert.equal((await (await call(admin)).json()).estimate.stale,false);
+ db.exec("UPDATE sourcing_requests SET status='closed',revision=1 WHERE id='r1'");
+ assert.equal((await call(admin,{...payload,candidate_revision:1,request_revision:1,revision:1})).status,409);
+ assert.equal(db.prepare("SELECT count(*) AS n FROM audit_events WHERE entity_type='sourcing_cost_estimates'").get().n,2);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM orders').get().n,0);
+}finally{db.close();}});
