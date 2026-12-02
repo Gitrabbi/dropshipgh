@@ -384,3 +384,37 @@ test('TrueCost computes authoritative totals, checks access and invalidates chan
  assert.equal(db.prepare("SELECT count(*) AS n FROM audit_events WHERE entity_type='sourcing_cost_estimates'").get().n,2);
  assert.equal(db.prepare('SELECT count(*) AS n FROM orders').get().n,0);
 }finally{db.close();}});
+
+test('product imports are private, deduplicated, reviewed and transferred only as drafts',async()=>{const {db,env}=fixture();try{
+ db.exec(readFileSync(new URL('../migrations/0011_product_imports.sql',import.meta.url),'utf8'));
+ Object.assign(env,{AUTH_ENABLED:'true',REGISTRATION_ENABLED:'true'});
+ async function account(email){const r=await req(env,'register',{name:'QA',email,password:'A test password 123'});assert.equal(r.status,201);return r.headers.get('set-cookie').split(';')[0];}
+ const customer=await account('import-customer@example.test'),admin=await account('import-admin@example.test');
+ db.exec("UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP");
+ const aid=db.prepare("SELECT user_id FROM auth_credentials WHERE email='import-admin@example.test'").get().user_id;
+ db.prepare("INSERT INTO user_roles VALUES (?,'admin')").run(aid);
+ db.exec("INSERT INTO categories(id,slug,name,active) VALUES ('cat','gadgets','Gadgets',1); INSERT INTO suppliers(id,name,country_code,verification_status) VALUES ('s1','Test supplier','CN','pending')");
+ const base='/api/admin/product-imports';
+ const call=(path,cookie,data,method='GET',site=origin)=>worker.default.fetch(new Request(origin+path,{method,headers:{Cookie:cookie,Origin:site,'Content-Type':'application/json'},...(data===undefined?{}:{body:JSON.stringify(data)})}),env);
+ const payload={provider:'cj',external_id:'test-123',source_url:'https://www.cjdropshipping.com/product/test',title:'Test product',description:'Test description',source_currency:'USD',source_price_minor:850};
+ assert.equal((await call(base,'')).status,401);
+ assert.equal((await call(base,customer)).status,403);
+ assert.equal((await call(base,admin,payload,'POST','https://other.test')).status,403);
+ assert.equal((await call(base,admin,{...payload,source_url:'https://cjdropshipping.com.evil.test/item'},'POST')).status,400);
+ assert.equal((await call(base,admin,{...payload,source_price_minor:8.5},'POST')).status,400);
+ const created=await call(base,admin,payload,'POST');assert.equal(created.status,201);const id=(await created.json()).id;
+ assert.equal((await call(base,admin,payload,'POST')).status,409);
+ assert.equal((await call(base+'/'+id+'/transfer',admin,{revision:0},'POST')).status,400);
+ assert.equal((await call(base+'/'+id,admin,{...payload,status:'reviewed',revision:0},'PATCH')).status,400);
+ const reviewed={...payload,status:'reviewed',category_id:'cat',supplier_id:'s1',review_notes:'Test review',confirm_review:true,revision:0};
+ assert.equal((await call(base+'/'+id,admin,reviewed,'PATCH')).status,200);
+ assert.equal((await call(base+'/'+id,admin,reviewed,'PATCH')).status,409);
+ const transfer=await call(base+'/'+id+'/transfer',admin,{revision:1},'POST');assert.equal(transfer.status,201);const productId=(await transfer.json()).product_id;
+ assert.equal(db.prepare('SELECT status FROM products WHERE id=?').get(productId).status,'draft');
+ assert.equal((await call(base+'/'+id+'/transfer',admin,{revision:2},'POST')).status,409);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM products').get().n,1);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM supplier_offers').get().n,0);
+ assert.equal((await (await call('/api/products','')).json()).data.length,0);
+ assert.equal((await (await call(base+'?q=test-123',admin)).json()).data[0].status,'catalogue_draft');
+ assert.equal(db.prepare("SELECT count(*) AS n FROM audit_events WHERE entity_type='product_imports'").get().n,3);
+}finally{db.close();}});
