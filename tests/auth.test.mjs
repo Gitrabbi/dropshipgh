@@ -437,7 +437,7 @@ test('CJ connection restricts access and caches encrypted credentials without ex
  assert.equal((await (await call(admin)).json()).connection,'test_required');
  let calls=[];
  const expiry=new Date(Date.now()+86400000).toISOString();
- const mock=async(url,init)=>{calls.push(String(url));if(String(url).endsWith('/getAccessToken')){assert.equal(JSON.parse(init.body).apiKey,'mock-api-key');return Response.json({code:200,result:true,data:{accessToken:'mock-access-secret',refreshToken:'mock-refresh-secret',accessTokenExpiryDate:expiry,refreshTokenExpiryDate:expiry}});}assert.ok(String(url).endsWith('/setting/get'));assert.equal(init.headers['CJ-Access-Token'],'mock-access-secret');return Response.json({code:200,result:true,data:{root:'GENERAL',isSandbox:false}});};
+ const mock=async(url,init)=>{assert.equal(init.redirect,'manual');calls.push(String(url));if(String(url).endsWith('/getAccessToken')){assert.equal(JSON.parse(init.body).apiKey,'mock-api-key');return Response.json({code:200,result:true,data:{accessToken:'mock-access-secret',refreshToken:'mock-refresh-secret',accessTokenExpiryDate:expiry,refreshTokenExpiryDate:expiry}});}assert.ok(String(url).endsWith('/setting/get'));assert.equal(init.headers['CJ-Access-Token'],'mock-access-secret');return Response.json({code:200,result:true,data:{root:'GENERAL',isSandbox:false}});};
  const testRequest=()=>new Request(origin+path,{method:'POST',headers:{Origin:origin}});
  assert.equal((await cjConnection(new Request(origin+path,{method:'POST',headers:{Origin:'https://other.test'}}),env.DB,env,aid,mock)).status,403);
  const result=await cjConnection(testRequest(),env.DB,env,aid,mock);assert.equal(result.status,200);const response=await result.text();assert.equal(JSON.parse(response).connection,'connected');assert.ok(!response.includes('mock-access-secret')&&!response.includes('mock-refresh-secret')&&!response.includes('mock-api-key'));
@@ -447,4 +447,8 @@ test('CJ connection restricts access and caches encrypted credentials without ex
  const again=await cjConnection(testRequest(),env.DB,env,aid,mock);assert.equal(again.status,200);assert.equal(calls.length,3);
  assert.equal((await (await call(admin)).json()).connection,'connected');
  env.CJ_API_KEY='rotated-mock-key';assert.equal((await (await call(admin)).json()).connection,'test_required');
+ db.exec('UPDATE cj_connection SET retry_after=0');
+ let redirectCalls=0;
+ const redirectMock=async(url,init)=>{redirectCalls++;assert.equal(init.redirect,'manual');return new Response(null,{status:307,headers:{Location:'https://other.test/credentials'}});};
+ const redirected=await cjConnection(testRequest(),env.DB,env,aid,redirectMock);assert.equal(redirected.status,502);assert.match((await redirected.json()).error,/redirect; credentials were not forwarded/);assert.equal(redirectCalls,1);
 }finally{db.close();}});
