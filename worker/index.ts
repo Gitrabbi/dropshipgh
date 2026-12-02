@@ -1,8 +1,9 @@
+import type {CJConfig} from './cj-connection';
 import {passwordApi,type RecoveryEmail} from './password';
 import {adminSetup} from './admin-setup';
 import {protectedApi} from './access';
 import {auth, type AuthDB} from './auth';
-interface Env {SOURCE_PHOTOS_ENABLED?:string; SOURCING_ENABLED?:string;PASSWORD_RECOVERY_ENABLED?:string; EMAIL?:RecoveryEmail; RECOVERY_FROM_EMAIL?:string; RECOVERY_ORIGIN?:string;ADMIN_SETUP_SECRET?:string; ADMIN_SETUP_EMAIL?:string; ADMIN_SETUP_ENABLED?:string; AUTH_ENABLED?:string; REGISTRATION_ENABLED?:string; DB: AuthDB; ASSETS:{fetch(request:Request):Promise<Response>}}
+interface Env extends CJConfig {SOURCE_PHOTOS_ENABLED?:string; SOURCING_ENABLED?:string;PASSWORD_RECOVERY_ENABLED?:string; EMAIL?:RecoveryEmail; RECOVERY_FROM_EMAIL?:string; RECOVERY_ORIGIN?:string;ADMIN_SETUP_SECRET?:string; ADMIN_SETUP_EMAIL?:string; ADMIN_SETUP_ENABLED?:string; AUTH_ENABLED?:string; REGISTRATION_ENABLED?:string; DB: AuthDB; ASSETS:{fetch(request:Request):Promise<Response>}}
 const json=(body:unknown,status=200,extra:Record<string,string>={})=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra}});
 const eligible="p.status='active' AND c.active=1 AND v.active=1 AND o.status='active' AND o.verified_at IS NOT NULL AND s.verification_status='verified'";
 const joins=" FROM products p JOIN categories c ON c.id=p.category_id JOIN product_variants v ON v.product_id=p.id JOIN supplier_offers o ON o.variant_id=v.id JOIN suppliers s ON s.id=o.supplier_id ";
@@ -13,7 +14,7 @@ export default {async fetch(request:Request,env:Env):Promise<Response>{
  if(path==='/api/admin-setup')return await adminSetup(request,env);
  if(['/api/auth/forgot-password','/api/auth/reset-password','/api/auth/change-password'].includes(path))return await passwordApi(request,env,path);
  if(path.startsWith('/api/auth/'))return await auth(request,env.DB,path,env.AUTH_ENABLED==='true',env.AUTH_ENABLED==='true'&&env.REGISTRATION_ENABLED==='true');
- if(/^\/api\/(account|admin|supplier)(\/|$)/.test(path))return await protectedApi(request,env.DB,path,env.AUTH_ENABLED==='true',env.SOURCING_ENABLED==='true',env.SOURCE_PHOTOS_ENABLED==='true');
+ if(/^\/api\/(account|admin|supplier)(\/|$)/.test(path))return await protectedApi(request,env.DB,path,env.AUTH_ENABLED==='true',env.SOURCING_ENABLED==='true',env.SOURCE_PHOTOS_ENABLED==='true',env);
  if(request.method!=='GET')return json({error:'Method not allowed'},405,{'Allow':'GET'});
  if(path==='/api/health'){const result=await env.DB.prepare("SELECT COUNT(*) AS n FROM roles WHERE id IN ('customer','admin','supplier')").first<{n:number}>();return result?.n===3?json({status:'ok',database:'ready',commerce:'disabled'}):json({status:'unavailable'},503);}
  if(path==='/api/categories'){const result=await env.DB.prepare("SELECT id,slug,name,description,parent_id FROM categories WHERE active=1 ORDER BY name,id LIMIT 200").all();return json({data:result.results});}
