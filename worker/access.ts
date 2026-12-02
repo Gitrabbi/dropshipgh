@@ -1,3 +1,4 @@
+import {cjProducts} from './cj-products';
 import {cjConnection,cjStatus,type CJConfig} from './cj-connection';
 import {providers} from './import-providers';
 import {productImports} from './product-imports';
@@ -34,6 +35,10 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  return sourceCandidates(request,db,path,p.user.id,sourcingEnabled);
  }
  return sourcingApi(request,db,path,p.user.id,admin,sourcingEnabled,photosEnabled);
+ }
+ if(path==='/api/admin/cj-products'||path==='/api/admin/cj-products/import'){
+ if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
+ return cjProducts(request,db,cjConfig,path,p.user.id);
  }
  if(path==='/api/admin/cj-connection'){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
