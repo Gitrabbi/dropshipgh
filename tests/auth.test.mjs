@@ -222,3 +222,36 @@ test('admin catalogue lifecycle from starter category to eligible public offer a
  assert.equal((await read('/api/products/qa-product',false)).status,404);
  assert.equal(db.prepare('SELECT count(*) AS n FROM audit_events WHERE actor_id=?').get(id).n,7);
 }finally{db.close();}});
+
+test('sourcing pilot enforces ownership, verification, status transitions and audit',async()=>{const {db,env}=fixture();try{
+ db.exec(readFileSync(new URL('../migrations/0006_sourcing_requests.sql',import.meta.url),'utf8'));
+ env.AUTH_ENABLED='true';env.REGISTRATION_ENABLED='true';
+ async function account(email){const r=await req(env,'register',{name:'QA',email,password:'A test password 123'});assert.equal(r.status,201);return r.headers.get('set-cookie').split(';')[0];}
+ const a=await account('source-a@example.test'),b=await account('source-b@example.test'),admin=await account('source-admin@example.test');
+ const call=(path,cookie,data,method='GET',site=origin)=>worker.default.fetch(new Request(origin+path,{method,headers:{Cookie:cookie,Origin:site,'Content-Type':'application/json'},...(data===undefined?{}:{body:JSON.stringify(data)})}),env);
+ const base='/api/account/sourcing',inbox='/api/admin/sourcing';
+ const payload={title:'Test part',description:'Test dimensions',reference_url:'https://example.test/item',quantity:2,budget_pesewas:15000,delivery_area:'Accra',source_preference:'either'};
+ assert.equal((await call(base,a,payload,'POST')).status,403);
+ db.exec("UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP");
+ assert.equal((await call(base,a,payload,'POST')).status,503);
+ env.SOURCING_ENABLED='true';
+ assert.equal((await call(base,'',undefined)).status,401);
+ assert.equal((await call(base,a,payload,'POST','https://other.test')).status,403);
+ assert.equal((await call(base,a,{...payload,reference_url:'javascript:alert(1)'},'POST')).status,400);
+ const created=await call(base,a,payload,'POST');assert.equal(created.status,201);const {id}=await created.json();
+ assert.equal((await call(base+'/'+id,b)).status,404);
+ assert.equal((await call(inbox,b)).status,403);
+ assert.equal((await (await call(base,b)).json()).data.length,0);
+ const adminId=db.prepare("SELECT user_id FROM auth_credentials WHERE email='source-admin@example.test'").get().user_id;
+ db.prepare("INSERT INTO user_roles VALUES (?,'admin')").run(adminId);
+ assert.equal((await call(inbox,admin)).status,200);
+ assert.equal((await call(inbox+'/'+id,admin,{status:'closed',revision:0},'PATCH')).status,400);
+ assert.equal((await call(inbox+'/'+id,admin,{status:'reviewing',revision:0,customer_message:'Review started'},'PATCH')).status,200);
+ assert.equal((await call(inbox+'/'+id,admin,{status:'sourcing',revision:0},'PATCH')).status,409);
+ const row=(await (await call(base+'/'+id,a)).json()).data;
+ assert.equal(row.customer_message,'Review started');
+ assert.equal((await call(base+'/'+id,a,{status:'sourcing',revision:1},'PATCH')).status,400);
+ assert.equal((await call(base+'/'+id,a,{status:'cancelled',revision:1},'PATCH')).status,200);
+ assert.equal(db.prepare("SELECT count(*) AS n FROM audit_events WHERE entity_type='sourcing_requests'").get().n,3);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM orders').get().n,0);
+}finally{db.close();}});
