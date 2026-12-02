@@ -1,3 +1,5 @@
+import {cjConnection,cjStatus,type CJConfig} from './cj-connection';
+import {providers} from './import-providers';
 import {productImports} from './product-imports';
 import {trueCost} from './truecost';
 import {sourceCandidates} from './source-candidates';
@@ -19,7 +21,7 @@ export async function principal(request:Request,db:AuthDB){
 export type Principal=NonNullable<Awaited<ReturnType<typeof principal>>>;
 export function permitted(p:Principal,permission:Permission){return p.permissions.includes(permission)&&(permission==='account:read'||!!p.user.email_verified_at);}
 const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...(status===405?{'Allow':'GET'}:{})}});
-export async function protectedApi(request:Request,db:AuthDB,path:string,enabled:boolean,sourcingEnabled=false,photosEnabled=false){
+export async function protectedApi(request:Request,db:AuthDB,path:string,enabled:boolean,sourcingEnabled=false,photosEnabled=false,cjConfig:CJConfig={}){
  if(!enabled)return json({error:'Account access is not yet enabled'},503);
  const p=await principal(request,db);if(!p)return json({error:'Authentication required'},401);
  if(/^\/api\/(account|admin)\/sourcing(\/|$)/.test(path)){
@@ -32,6 +34,15 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  return sourceCandidates(request,db,path,p.user.id,sourcingEnabled);
  }
  return sourcingApi(request,db,path,p.user.id,admin,sourcingEnabled,photosEnabled);
+ }
+ if(path==='/api/admin/cj-connection'){
+ if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
+ return cjConnection(request,db,cjConfig,p.user.id);
+ }
+ if(path==='/api/admin/import-providers'&&request.method==='GET'){
+ if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
+ const cj=await cjStatus(db,cjConfig);
+ return json({data:providers.map(x=>x.id==='cj'?{...x,...cj}:x)});
  }
  if(path==='/api/admin/import-providers'||/^\/api\/admin\/product-imports(?:\/|$)/.test(path)){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
