@@ -313,3 +313,38 @@ test('initial sourcing form saves photos and request atomically and permits link
  assert.equal(db.prepare('SELECT count(*) AS n FROM sourcing_photos').get().n,2);
  assert.equal(db.prepare("SELECT count(*) AS n FROM audit_events WHERE entity_type IN ('sourcing_requests','sourcing_photos')").get().n,4);
 }finally{db.close();}});
+
+test('internal supplier comparison protects commercial evidence and selects only eligible candidates',async()=>{const {db,env}=fixture();try{
+ for(const name of ['0006_sourcing_requests.sql','0009_sourcing_candidates.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+ Object.assign(env,{AUTH_ENABLED:'true',REGISTRATION_ENABLED:'true',SOURCING_ENABLED:'true'});
+ async function account(email){const r=await req(env,'register',{name:'QA',email,password:'A test password 123'});assert.equal(r.status,201);return r.headers.get('set-cookie').split(';')[0];}
+ const customer=await account('candidate-customer@example.test'),admin=await account('candidate-admin@example.test');
+ db.exec("UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP");
+ const owner=db.prepare("SELECT user_id FROM auth_credentials WHERE email='candidate-customer@example.test'").get().user_id;
+ const aid=db.prepare("SELECT user_id FROM auth_credentials WHERE email='candidate-admin@example.test'").get().user_id;
+ db.prepare("INSERT INTO user_roles VALUES (?,'admin')").run(aid);
+ db.prepare("INSERT INTO sourcing_requests(id,requester_id,title,description,quantity,delivery_area) VALUES ('r1',?,'Part','Dimensions',5,'Tema')").run(owner);
+ db.exec("INSERT INTO suppliers(id,name,country_code,verification_status) VALUES ('s1','Verified','GH','verified'),('s2','Pending','CN','pending')");
+ const base='/api/admin/sourcing/r1/candidates';
+ const call=(path,cookie,data,method='GET',site=origin)=>worker.default.fetch(new Request(origin+path,{method,headers:{Cookie:cookie,Origin:site,'Content-Type':'application/json'},...(data===undefined?{}:{body:JSON.stringify(data)})}),env);
+ const option={supplier_id:'s1',product_name:'Model A',dispatch_country:'GH',unit_price_pesewas:12000,minimum_quantity:1,available_quantity:10,delivery_min_days:2,delivery_max_days:4,evidence:'Reviewed quotation ref 123',notes:'Internal commercial information',status:'research'};
+ assert.equal((await call(base,'')).status,401);
+ assert.equal((await call(base,customer)).status,403);
+ assert.equal((await call('/api/account/sourcing/r1/candidates',customer)).status,403);
+ assert.equal((await call(base,admin,option,'POST','https://other.test')).status,403);
+ assert.equal((await call(base,admin,{...option,status:'selected'},'POST')).status,400);
+ assert.equal((await call(base,admin,{...option,supplier_id:'s2',status:'selected',confirm_review:true},'POST')).status,400);
+ assert.equal((await call(base,admin,{...option,available_quantity:2,status:'selected',confirm_review:true},'POST')).status,400);
+ const a=await call(base,admin,option,'POST');assert.equal(a.status,201);const id=(await a.json()).id;
+ assert.equal((await call(base+'/'+id,admin,{...option,status:'selected',confirm_review:true,revision:0},'PATCH')).status,200);
+ assert.equal((await call(base+'/'+id,admin,{...option,status:'research',revision:0},'PATCH')).status,409);
+ assert.equal((await call(base,admin,{...option,status:'selected',confirm_review:true},'POST')).status,409);
+ const list=await (await call(base,admin)).json();assert.equal(list.data.length,1);assert.equal(list.data[0].status,'selected');
+ const own=await (await call('/api/account/sourcing/r1',customer)).json();assert.equal(own.data.notes,undefined);assert.equal(own.data.evidence,undefined);
+ db.exec("UPDATE suppliers SET verification_status='suspended' WHERE id='s1'");
+ assert.equal(db.prepare('SELECT status FROM sourcing_candidates WHERE id=?').get(id).status,'shortlisted');
+ db.exec("UPDATE sourcing_requests SET status='closed' WHERE id='r1'");
+ assert.equal((await call(base,admin,option,'POST')).status,409);
+ assert.equal(db.prepare("SELECT count(*) AS n FROM audit_events WHERE entity_type='sourcing_candidates'").get().n,3);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM orders').get().n,0);
+}finally{db.close();}});
