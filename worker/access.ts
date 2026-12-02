@@ -23,7 +23,7 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  const admin=permitted(p,'admin:overview');
  if(!p.user.email_verified_at||(!admin&&!p.roles.includes('customer')))return json({error:'Verified customer or administrator account required'},403);
  if(/^\/api\/(account|admin)\/sourcing\/[^/]+\/photos(?:\/|$)/.test(path))return sourcePhotos(request,db,path,p.user.id,admin,sourcingEnabled&&photosEnabled);
- return sourcingApi(request,db,path,p.user.id,admin,sourcingEnabled);
+ return sourcingApi(request,db,path,p.user.id,admin,sourcingEnabled,photosEnabled);
  }
  if(path==='/api/admin/category-options'&&request.method==='GET'){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);

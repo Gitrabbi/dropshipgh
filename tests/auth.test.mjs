@@ -285,3 +285,31 @@ test('private sourcing photos enforce owner access, formats, limits and request 
  db.exec("UPDATE sourcing_requests SET status='closed' WHERE id='r1'");assert.equal((await call(base,a,png)).status,409);
  assert.equal(db.prepare("SELECT count(*) AS n FROM audit_events WHERE entity_type='sourcing_photos'").get().n,3);
 }finally{db.close();}});
+
+test('initial sourcing form saves photos and request atomically and permits link/photo-only reference',async()=>{const {db,env}=fixture();try{
+ for(const name of ['0006_sourcing_requests.sql','0007_sourcing_photos.sql','0008_d1_source_photos.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+ Object.assign(env,{AUTH_ENABLED:'true',REGISTRATION_ENABLED:'true',SOURCING_ENABLED:'true',SOURCE_PHOTOS_ENABLED:'true'});
+ const reg=await req(env,'register',{name:'QA',email:'inline-photo@example.test',password:'A test password 123'});assert.equal(reg.status,201);
+ const cookie=reg.headers.get('set-cookie').split(';')[0];db.exec("UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP");
+ const base='/api/account/sourcing';
+ const call=(path,data)=>worker.default.fetch(new Request(origin+path,{method:data===undefined?'GET':'POST',headers:{Cookie:cookie,Origin:origin,'Content-Type':'application/json'},...(data===undefined?{}:{body:JSON.stringify(data)})}),env);
+ const photo={media_type:'image/png',image_base64:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCuoAAAAASUVORK5CYII='};
+ const payload={title:'Part',description:'',quantity:1,delivery_area:'Tema',source_preference:'either'};
+ assert.equal((await (await call(base)).json()).photos_enabled,true);
+ env.SOURCE_PHOTOS_ENABLED='false';assert.equal((await call(base,{...payload,photos:[photo]})).status,503);env.SOURCE_PHOTOS_ENABLED='true';
+ assert.equal((await call(base,payload)).status,400);
+ assert.equal((await call(base,{...payload,photos:[photo,{...photo,image_base64:'AAAA'}]})).status,400);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM sourcing_requests').get().n,0);
+ const res=await call(base,{...payload,photos:[photo,photo]});assert.equal(res.status,201);const created=await res.json();assert.equal(created.photo_count,2);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM sourcing_photos WHERE request_id=?').get(created.id).n,2);
+ const list=await (await call(base+'/'+created.id+'/photos')).json();assert.equal(list.data.length,2);
+ assert.equal((await call(base+'/'+created.id+'/photos/'+list.data[0].id)).status,200);
+ const link=await call(base,{...payload,reference_url:'https://example.test/item'});assert.equal(link.status,201);
+ // Reset only the test rate-limit window to exercise a database failure.
+ db.exec("DELETE FROM auth_rate_limits WHERE bucket LIKE 'sourcing:submit:%'");
+ db.exec("CREATE TRIGGER reject_test_photo BEFORE INSERT ON sourcing_photos BEGIN SELECT RAISE(ABORT,'test failure'); END");
+ assert.equal((await call(base,{...payload,photos:[photo]})).status,503);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM sourcing_requests').get().n,2);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM sourcing_photos').get().n,2);
+ assert.equal(db.prepare("SELECT count(*) AS n FROM audit_events WHERE entity_type IN ('sourcing_requests','sourcing_photos')").get().n,4);
+}finally{db.close();}});
