@@ -1,3 +1,4 @@
+import {trueCost} from './truecost';
 import {sourceCandidates} from './source-candidates';
 import {sourcePhotos} from './source-photos';
 import {sourcingApi} from './sourcing';
@@ -26,6 +27,7 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  if(/^\/api\/(account|admin)\/sourcing\/[^/]+\/photos(?:\/|$)/.test(path))return sourcePhotos(request,db,path,p.user.id,admin,sourcingEnabled&&photosEnabled);
  if(/^\/api\/(account|admin)\/sourcing\/[^/]+\/candidates(?:\/|$)/.test(path)){
  if(!admin||!path.startsWith('/api/admin/'))return json({error:'Forbidden'},403);
+ if(path.endsWith('/truecost'))return trueCost(request,db,path,p.user.id,sourcingEnabled);
  return sourceCandidates(request,db,path,p.user.id,sourcingEnabled);
  }
  return sourcingApi(request,db,path,p.user.id,admin,sourcingEnabled,photosEnabled);
