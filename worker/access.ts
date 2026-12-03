@@ -1,3 +1,4 @@
+import {publication} from './cj-publication';
 import {cataloguePricingApi} from './catalogue-pricing';
 import {cjDetails} from './cj-details';
 import {cjProducts} from './cj-products';
@@ -58,6 +59,10 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  if(path==='/api/admin/catalogue-fx'||/^\/api\/admin\/product-imports\/[^/]+\/pricing$/.test(path)){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
  return cataloguePricingApi(request,db,path,p.user.id);
+ }
+ if(/^\/api\/admin\/product-imports\/[^/]+\/publication$/.test(path)){
+ if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
+ return publication(request,db,path,p.user.id);
  }
  if(path==='/api/admin/import-providers'||/^\/api\/admin\/product-imports(?:\/|$)/.test(path)){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);

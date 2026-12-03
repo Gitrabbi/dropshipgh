@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import worker from '../.test-build/worker/index.js';
 const origin='https://example.test';
-function fixture(){const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');for(const file of ['0001_foundation.sql','0002_authentication.sql','0003_admin_setup.sql','0004_password_recovery.sql'])db.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+function fixture(){const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');for(const file of ['0001_foundation.sql','0002_authentication.sql','0003_admin_setup.sql','0004_password_recovery.sql','0011_product_imports.sql','0013_cj_import_metadata.sql','0014_cj_product_details.sql','0015_catalogue_pricing.sql','0016_cj_publication.sql'])db.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
 const binding={prepare(sql){const stmt=db.prepare(sql);let args=[];const w={bind(...values){args=values;return w;},async first(){return stmt.get(...args)||null;},async all(){return {results:stmt.all(...args)};},async run(){return stmt.run(...args);},execute(){return stmt.run(...args);}};return w;},async batch(stmts){db.exec('BEGIN');try{const result=stmts.map(s=>s.execute());db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}};return {db,env:{DB:binding}};}
 function req(env,path,data,cookie='',site=origin){return worker.default.fetch(new Request(origin+'/api/auth/'+path,{method:data===undefined?'GET':'POST',headers:{Origin:site,'Content-Type':'application/json',Cookie:cookie},...(data===undefined?{}:{body:JSON.stringify(data)})}),env);}
 test('auth is disabled by default and rejects cross-origin writes',async()=>{const {db,env}=fixture();try{assert.equal((await req(env,'register',{})).status,503);assert.equal((await req(env,'logout',{},'','https://other.test')).status,403);assert.deepEqual(await (await req(env,'me')).json(),{user:null,registration_enabled:false,login_enabled:false});}finally{db.close();}});
@@ -386,7 +386,7 @@ test('TrueCost computes authoritative totals, checks access and invalidates chan
 }finally{db.close();}});
 
 test('product imports are private, deduplicated, reviewed and transferred only as drafts',async()=>{const {db,env}=fixture();try{
- db.exec(readFileSync(new URL('../migrations/0011_product_imports.sql',import.meta.url),'utf8'));
+ 
  Object.assign(env,{AUTH_ENABLED:'true',REGISTRATION_ENABLED:'true'});
  async function account(email){const r=await req(env,'register',{name:'QA',email,password:'A test password 123'});assert.equal(r.status,201);return r.headers.get('set-cookie').split(';')[0];}
  const customer=await account('import-customer@example.test'),admin=await account('import-admin@example.test');
@@ -472,7 +472,7 @@ test('CJ product normalization preserves ranges and authenticated transport reus
 }finally{db.close();}});
 
 test('CJ enrichment preserves variant identity and maps only supported variants to inactive catalogue drafts',async()=>{const {db,env}=fixture();try{
- for(const name of ['0011_product_imports.sql','0013_cj_import_metadata.sql','0014_cj_product_details.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+
  const {normalizeCJDetails}=(await import('../.test-build/worker/cj-details.js')).default;
  const raw={pid:'P1',productNameEn:'Test product',productSku:'SKU1',description:'<p>Useful item</p><script>bad()</script>',productImageSet:['https://cf.cjdropshipping.com/test.jpg','https://evil.test/test.jpg'],productWeight:100,productUnit:'pcs',categoryName:'Test category',variants:[{vid:'V1',pid:'P1',variantSku:'SKU-V1',variantKey:'Red-L',variantSellPrice:2.345,variantWeight:123.5,variantLength:20,variantWidth:30,variantHeight:40},{vid:'V2',pid:'P1',variantKey:'Set',combineNum:2}]};
  const snap=normalizeCJDetails(raw);assert.equal(snap.description,'Useful item');assert.equal(snap.images.length,1);assert.equal(snap.variants[0].price_usd,'2.345');assert.equal(snap.variants[0].weight_g,123.5);assert.equal(snap.variants[1].combined,true);
@@ -496,4 +496,17 @@ test('CJ enrichment preserves variant identity and maps only supported variants 
  assert.equal(db.prepare('SELECT count(*) AS n FROM product_images WHERE product_id=?').get(product).n,1);
  assert.equal(db.prepare('SELECT count(*) AS n FROM supplier_offers').get().n,0);
  assert.equal((await call(base+'/cj-details','POST',{revision:1})).status,409);
+ const pub=base+'/publication', publicPath='/api/products/import-'+product;
+ const approve={action:'publish',confirm:true,dispatch_country:'CN',fx_revision:0,snapshot_revision:0};
+ assert.equal((await call(pub,'POST',approve)).status,409);
+ db.exec("UPDATE suppliers SET verification_status='verified' WHERE id='s1'");
+ db.prepare("INSERT INTO catalogue_fx(id,rate_decimal,basis,effective_date,actor_id) VALUES (1,'12.50','test','2026-01-01',?)").run(aid);
+ db.prepare("INSERT INTO cj_variant_pricing(import_id,external_variant_id,snapshot_revision,fx_revision,usd_price,fx_rate,inputs_json,totals_json,actor_id) VALUES ('i1','V1',0,0,'2.345','12.50','{}',?,?)").run(JSON.stringify({selling_pesewas:5000}),aid);
+ assert.equal((await (await call(pub)).json()).ready,true);
+ assert.equal((await call(pub,'POST',approve)).status,200);
+ const visible=await call(publicPath);assert.equal(visible.status,200);const payload=(await visible.json()).data;assert.equal(payload.offers[0].price_pesewas,5000);assert.equal(payload.offers[0].stock_status,'unknown');assert.equal(payload.images.length,1);
+ db.exec("UPDATE catalogue_fx SET revision=revision+1");
+ assert.equal((await call(publicPath)).status,404);
+ assert.equal((await call(pub,'POST',{action:'unpublish'})).status,200);
+ assert.equal((await call(publicPath)).status,404);
 }finally{db.close();}});
