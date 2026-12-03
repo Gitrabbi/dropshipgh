@@ -14,7 +14,7 @@ export async function productImports(req:Request,db:AuthDB,path:string,actor:str
  const p=new URL(req.url).searchParams,provider=p.get('provider')||'',status=p.get('status')||'',q=(p.get('q')||'').trim(),offset=p.get('offset')||'0';
  if((provider&&!providers.some(x=>x.id===provider))||(status&&!statuses.includes(status))||q.length>160||!/^\d+$/.test(offset)||Number(offset)>100000)return json({error:'Invalid filter'},400);
  const like='%'+q.replace(/[!%_]/g,c=>'!'+c)+'%';
- const rows=await db.prepare("SELECT i.*,c.name AS category_name,s.name AS supplier_name FROM product_imports i LEFT JOIN categories c ON c.id=i.category_id LEFT JOIN suppliers s ON s.id=i.supplier_id WHERE (?='' OR i.provider=?) AND (?='' OR i.status=?) AND (i.title LIKE ? ESCAPE '!' OR i.external_id LIKE ? ESCAPE '!') ORDER BY i.updated_at DESC,i.id LIMIT 26 OFFSET ?").bind(provider,provider,status,status,like,like,Number(offset)).all();
+ const rows=await db.prepare("SELECT i.*,c.name AS category_name,c.active AS category_active,s.name AS supplier_name,s.verification_status AS supplier_verification_status FROM product_imports i LEFT JOIN categories c ON c.id=i.category_id LEFT JOIN suppliers s ON s.id=i.supplier_id WHERE (?='' OR i.provider=?) AND (?='' OR i.status=?) AND (i.title LIKE ? ESCAPE '!' OR i.external_id LIKE ? ESCAPE '!') ORDER BY i.updated_at DESC,i.id LIMIT 26 OFFSET ?").bind(provider,provider,status,status,like,like,Number(offset)).all();
  return json({data:rows.results.slice(0,25),pagination:{offset:Number(offset),has_more:rows.results.length>25}});
  }
  if(req.method!=='POST'&&req.method!=='PATCH')return json({error:'Method not allowed'},405);
