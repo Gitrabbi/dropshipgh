@@ -39,7 +39,7 @@ export async function cjProducts(req:Request,db:AuthDB,c:CJConfig,path:string,ac
  if(req.method!=='POST'||path!=='/api/admin/cj-products/import')return json({error:'Method not allowed'},405);
  if(req.headers.get('Origin')!==url.origin)return json({error:'Request origin not allowed'},403);
  const d=await body(req,4096);if(!d||!pid(d.pid))return json({error:'Valid CJ product ID required'},400);
- if(await db.prepare("SELECT id FROM product_imports WHERE provider='cj' AND external_id=?").bind(d.pid).first())return json({error:'Product already exists in import register'},409);
+ const existing=await db.prepare("SELECT id FROM product_imports WHERE provider='cj' AND external_id=?").bind(d.pid).first<{id:string}>();if(existing)return json({id:existing.id,existing:true});
  if(!await rate(db,'cj:products:'+actor,30))return json({error:'Product request limit reached. Retry later.'},429);
  try{
  // Fetch detail server-side; never trust browser-supplied title, price or provenance.
@@ -47,6 +47,6 @@ export async function cjProducts(req:Request,db:AuthDB,c:CJConfig,path:string,ac
  if(!item||item.external_id!==d.pid)return json({error:'CJ returned no matching product'},404);
  const id=crypto.randomUUID();
  const inserted=await db.prepare("INSERT INTO product_imports(id,provider,external_id,source_url,title,description,source_currency,source_price_minor,origin,actor_id,source_image_url,source_sku,source_price_display,source_fetched_at) VALUES (?,'cj',?,?,?,?,?,?,'api',?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(provider,external_id) DO NOTHING RETURNING id").bind(id,item.external_id,item.source_url,item.title,item.description,item.source_currency,item.source_price_minor,actor,item.source_image_url,item.source_sku,item.source_price_display).first();
- return inserted?json({id,status:'draft'},201):json({error:'Product already imported'},409);
+ if(inserted)return json({id,status:'draft'},201);const saved=await db.prepare("SELECT id FROM product_imports WHERE provider='cj' AND external_id=?").bind(d.pid).first<{id:string}>();return saved?json({id:saved.id,existing:true}):json({error:'Import could not be saved'},409);
  }catch(e){return json({error:safeError(e)},502);}
 }
