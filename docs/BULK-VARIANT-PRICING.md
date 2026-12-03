@@ -1,0 +1,7 @@
+# Bulk variant pricing (PR45)
+
+Open Prepare products, choose a CJ product, retrieve its details, and open GHS pricing / TrueCost. Bulk pricing is the default. Current estimates are protected unless the administrator explicitly permits replacement. Unpriced and stale variants with known supplier prices are initially selected. Enter common per-unit costs and markup, record the evidence, and review each variant's calculated GHS price. Use the configured catalogue FX rate. Only fill blank amounts with zero when zero is justified. Individual pricing remains available for exceptions.
+
+One save action processes the selected variants sequentially through the existing administrator-only pricing endpoint. Each write retains the existing FX, source snapshot and estimate revision checks. This is not an atomic database transaction: successful estimates remain saved if a later variant fails. A result count and per-variant failures are displayed; reload and review before retrying. No supplier prices, stock, public offers or publication status are changed. Variant availability controls remain in the publication workflow.
+
+Acceptance checks: select only unpriced variants; verify distinct USD costs yield distinct GHS previews; save and reload; verify saved values persist and progress updates; verify existing current estimates are not overwritten without opt-in; test a stale estimate and a missing supplier price; change FX in another session and verify revision conflicts are reported; switch to individual pricing and edit one variant. No migration required.
