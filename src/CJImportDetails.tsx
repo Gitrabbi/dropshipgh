@@ -2,8 +2,8 @@ import {useEffect,useRef,useState} from 'react';
 type Variant={vid:string;sku:string;label:string;image:string|null;price_usd:string|null;weight_g:number|null;length_mm:number|null;width_mm:number|null;height_mm:number|null;standard:string;unit:string;combined:boolean};
 type Details={title:string;sku:string;description:string;images:string[];category:string;unit:string;weight_g:number|null;variants:Variant[]};
 type Saved={data:Details|null;fetched_at:string|null;mappings:{external_variant_id:string;variant_id:string}[]};
-export function CJImportDetails({id,revision,editable,onEnriched,onUseDescription}:{id:string;revision:number;editable:boolean;onEnriched:()=>void;onUseDescription:(description:string)=>void}){
- const [open,setOpen]=useState(false),[saved,setSaved]=useState<Saved|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[reload,setReload]=useState(0);
+export function CJImportDetails({id,revision,editable,onEnriched,onUseDescription,initialOpen=false}:{id:string;revision:number;editable:boolean;onEnriched:()=>void;onUseDescription:(description:string)=>void;initialOpen?:boolean}){
+ const [open,setOpen]=useState(initialOpen),[saved,setSaved]=useState<Saved|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[reload,setReload]=useState(0);
  const lock=useRef(false);
  const url='/api/admin/product-imports/'+encodeURIComponent(id)+'/cj-details';
  useEffect(()=>{if(!open)return;const c=new AbortController();setError('');fetch(url,{signal:c.signal,cache:'no-store'}).then(async r=>{const d=await r.json();if(!r.ok)throw Error(d.error||'Unable to load details');if(!c.signal.aborted)setSaved(d);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[open,url,revision,reload]);
