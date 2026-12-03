@@ -503,9 +503,11 @@ test('CJ enrichment preserves variant identity and maps only supported variants 
  db.prepare("INSERT INTO catalogue_fx(id,rate_decimal,basis,effective_date,actor_id) VALUES (1,'12.50','test','2026-01-01',?)").run(aid);
  db.prepare("INSERT INTO cj_variant_pricing(import_id,external_variant_id,snapshot_revision,fx_revision,usd_price,fx_rate,inputs_json,totals_json,actor_id) VALUES ('i1','V1',0,0,'2.345','12.50','{}',?,?)").run(JSON.stringify({selling_pesewas:5000}),aid);
  assert.equal((await (await call(pub)).json()).ready,true);
+ const prepared=(await (await call('/api/admin/product-imports')).json()).data.find(x=>x.id==='i1');assert.equal(prepared.variant_count,1);assert.equal(prepared.image_count,1);assert.equal(prepared.priced_count,1);assert.equal(prepared.supplier_verification_status,'verified');
  assert.equal((await call(pub,'POST',approve)).status,200);
  const visible=await call(publicPath);assert.equal(visible.status,200);const payload=(await visible.json()).data;assert.equal(payload.offers[0].price_pesewas,5000);assert.equal(payload.offers[0].stock_status,'unknown');assert.equal(payload.images.length,1);
  db.exec("UPDATE catalogue_fx SET revision=revision+1");
+ const stale=(await (await call('/api/admin/product-imports')).json()).data.find(x=>x.id==='i1');assert.equal(stale.priced_count,0);assert.equal(stale.publication_approved,0);
  assert.equal((await call(publicPath)).status,404);
  assert.equal((await call(pub,'POST',{action:'unpublish'})).status,200);
  assert.equal((await call(publicPath)).status,404);
