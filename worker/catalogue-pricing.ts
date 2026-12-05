@@ -32,10 +32,11 @@ export async function cataloguePricingApi(req:Request,db:AuthDB,path:string,acto
  return result?json({saved:true}):json({error:'Rate changed. Reload first.'},409);
  }
  const m=path.match(/^\/api\/admin\/product-imports\/([A-Za-z0-9_-]{1,100})\/pricing$/);if(!m)return json({error:'Not found'},404);
- const key=m[1],item=await db.prepare("SELECT status FROM product_imports WHERE id=? AND provider='cj'").bind(key).first<{status:string}>();
+ const key=m[1],item=await db.prepare("SELECT status,product_id FROM product_imports WHERE id=? AND provider='cj'").bind(key).first<{status:string;product_id:string|null}>();
  if(!item)return json({error:'CJ import not found'},404);
  const snapshot=await db.prepare('SELECT snapshot_json,revision,fetched_at FROM cj_import_details WHERE import_id=?').bind(key).first<SnapshotRow>();
- const variants=snapshot?(JSON.parse(snapshot.snapshot_json) as CJDetailSnapshot).variants.filter(v=>!v.combined):[];
+ const mapped=item.product_id?(await db.prepare('SELECT external_variant_id FROM import_variant_mappings WHERE import_id=?').bind(key).all<{external_variant_id:string}>()).results.map(x=>x.external_variant_id):null;
+ const variants=snapshot?(JSON.parse(snapshot.snapshot_json) as CJDetailSnapshot).variants.filter(v=>!v.combined&&(!mapped||mapped.includes(v.vid))):[];
  if(req.method==='GET'){
  const rows=await db.prepare('SELECT * FROM cj_variant_pricing WHERE import_id=?').bind(key).all<PriceRow>();
  return json({fx,snapshot_revision:snapshot?.revision??null,fetched_at:snapshot?.fetched_at??null,editable:item.status!=='rejected',variants:variants.map(v=>{const p=rows.results.find(x=>x.external_variant_id===v.vid);return {...v,estimate:p?{...p,inputs:JSON.parse(p.inputs_json),totals:JSON.parse(p.totals_json),stale:p.snapshot_revision!==snapshot?.revision||p.fx_revision!==fx?.revision||p.usd_price!==v.price_usd}:null};})});
