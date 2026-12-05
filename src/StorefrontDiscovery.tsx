@@ -1,0 +1,14 @@
+import {useEffect,useState} from 'react';
+import {getJson,type Listing} from './LiveCatalogue';
+import {useLiveBasket} from './LiveBasket';
+import {formatPrice} from './catalogue';
+export function ShoppingCard({product:p}:{product:Listing}){
+ const basket=useLiveBasket(),saved=basket.wishlist.includes(p.slug),[failed,setFailed]=useState(false);
+ return <article className="shopping-card"><div className="shopping-media"><a href={'/product/'+p.slug} aria-label={'View '+p.name}>{p.image_url&&!failed?<img src={p.image_url} alt={p.name} loading="lazy" referrerPolicy="no-referrer" onError={()=>setFailed(true)}/>:<span>Image unavailable</span>}</a><button type="button" className="shopping-heart" aria-label={saved?'Remove '+p.name+' from wishlist':'Save '+p.name+' to wishlist'} aria-pressed={saved} onClick={()=>basket.toggleWish(p.slug)}>{saved?'♥':'♡'}</button></div><div className="shopping-copy"><p className="product-category">{p.category_name}</p><h3><a href={'/product/'+p.slug}>{p.name}</a></h3><strong className="product-price">From {formatPrice(p.from_price_pesewas)}</strong><small>{p.has_local&&p.has_international?'Local & international':p.has_local?'Local sourcing':'International sourcing'}</small><small>{p.has_stock?'Reported in stock':'Availability not confirmed'}</small><a className="shopping-view" href={'/product/'+p.slug}>View product</a></div></article>;
+}
+export function StorefrontCollection({title,subtitle,sort='newest',category='',region='',exclude='',onBrowse}:{title:string;subtitle:string;sort?:string;category?:string;region?:string;exclude?:string;onBrowse?:()=>void}){
+ const [rows,setRows]=useState<Listing[]>([]),[loading,setLoading]=useState(true),[error,setError]=useState(false),[retry,setRetry]=useState(0);
+ useEffect(()=>{const c=new AbortController();setLoading(true);setError(false);setRows([]);const q=new URLSearchParams({sort,category,region,limit:'9'});getJson<{data:Listing[]}>('/api/products?'+q,c.signal).then(d=>{if(!c.signal.aborted)setRows(d.data.filter(p=>p.slug!==exclude).slice(0,8));}).catch(()=>{if(!c.signal.aborted)setError(true);}).finally(()=>{if(!c.signal.aborted)setLoading(false);});return()=>c.abort();},[sort,category,region,exclude,retry]);
+ if(!loading&&!error&&!rows.length)return null;
+ return <section className="section storefront-collection"><div className="section-heading"><div><p className="eyebrow">{subtitle}</p><h2>{title}</h2></div>{onBrowse?<button className="reset" onClick={onBrowse}>Explore all →</button>:<a href="/#catalogue">Explore all →</a>}</div>{loading?<p role="status">Loading products…</p>:error?<p role="alert">Products temporarily unavailable. <button className="reset" onClick={()=>setRetry(n=>n+1)}>Retry</button></p>:<div className="shopping-grid">{rows.map(p=><ShoppingCard key={p.id} product={p}/>)}</div>}</section>;
+}
