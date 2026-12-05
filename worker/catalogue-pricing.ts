@@ -8,7 +8,7 @@ type SnapshotRow={snapshot_json:string;revision:number;fetched_at:string};
 type PriceRow={external_variant_id:string;snapshot_revision:number;fx_revision:number;usd_price:string;fx_rate:string;inputs_json:string;totals_json:string;revision:number;updated_at:string};
 export async function cataloguePricingApi(req:Request,db:AuthDB,path:string,actor:string){
  if(path==='/api/admin/cj-pricing-profiles'){
- if(req.method==='GET'){const rows=await db.prepare('SELECT p.scope,p.inputs_json,p.dispatch_country,p.revision,p.updated_at,c.name AS category_name FROM cj_pricing_profiles p LEFT JOIN categories c ON c.id=p.scope ORDER BY CASE WHEN p.scope='global' THEN 0 ELSE 1 END,c.name,p.scope').all<{scope:string;inputs_json:string;dispatch_country:string;revision:number;updated_at:string}>();return json({data:rows.results.map(x=>({...x,inputs:JSON.parse(x.inputs_json)}))});}
+ if(req.method==='GET'){const rows=await db.prepare("SELECT p.scope,p.inputs_json,p.dispatch_country,p.revision,p.updated_at,c.name AS category_name FROM cj_pricing_profiles p LEFT JOIN categories c ON c.id=p.scope ORDER BY CASE WHEN p.scope='global' THEN 0 ELSE 1 END,c.name,p.scope").all<{scope:string;inputs_json:string;dispatch_country:string;revision:number;updated_at:string}>();return json({data:rows.results.map(x=>({...x,inputs:JSON.parse(x.inputs_json)}))});}
  if(req.method!=='POST')return json({error:'Method not allowed'},405);
  if(req.headers.get('Origin')!==new URL(req.url).origin)return json({error:'Request origin not allowed'},403);
  const d=await body(req,8192);if(!d||typeof d.scope!=='string'||!d.scope||d.scope.length>100)return json({error:'Invalid profile scope'},400);
