@@ -1,0 +1,1 @@
+CREATE TABLE cj_pricing_profiles (scope TEXT PRIMARY KEY, inputs_json TEXT NOT NULL CHECK(json_valid(inputs_json)), dispatch_country TEXT NOT NULL CHECK(length(dispatch_country)=2), revision INTEGER NOT NULL DEFAULT 1, actor_id TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
