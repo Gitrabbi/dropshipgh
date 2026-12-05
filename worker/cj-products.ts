@@ -1,6 +1,7 @@
 import {body,rate,type AuthDB} from './auth';
-import {cjProductCall,safeError,type CJConfig} from './cj-connection';
-const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+import {normalizeCJDetails} from './cj-details';
+import {cjProductCall,safeError,cjFailure,type CJConfig} from './cj-connection';
+const json=(d:unknown,status=200,headers:Record<string,string>={})=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
 const text=(v:unknown,max:number)=>typeof v==='string'?v.trim().slice(0,max):'';
 const pid=(v:unknown)=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,160}$/.test(v);
 function image(v:unknown){if(typeof v!=='string'||v.length>2048)return null;try{const u=new URL(v);const host=u.hostname;return u.protocol==='https:'&&!u.username&&!u.password&&(host==='cjdropshipping.com'||host.endsWith('.cjdropshipping.com')||/^cc-[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com$/.test(host))?u.href:null;}catch{return null;}}
@@ -34,7 +35,7 @@ export async function cjProducts(req:Request,db:AuthDB,c:CJConfig,path:string,ac
  else{const page=Number(rawPage);result=normalizeCJPage(await cjProductCall(db,c,'/product/listV2',new URLSearchParams({keyWord:q,page:String(page),size:'20'})),page);}
  const items=await Promise.all(result.data.map(async(item:any)=>({...item,imported:!!await db.prepare("SELECT id FROM product_imports WHERE provider='cj' AND external_id=?").bind(item.external_id).first()})));
  return json({...result,data:items});
- }catch(e){return json({error:safeError(e)},502);}
+ }catch(e){const failure=cjFailure(e);return json({error:safeError(e)},failure.status,failure.headers);}
  }
  if(req.method!=='POST'||path!=='/api/admin/cj-products/import')return json({error:'Method not allowed'},405);
  if(req.headers.get('Origin')!==url.origin)return json({error:'Request origin not allowed'},403);
@@ -43,10 +44,11 @@ export async function cjProducts(req:Request,db:AuthDB,c:CJConfig,path:string,ac
  if(!await rate(db,'cj:products:'+actor,30))return json({error:'Product request limit reached. Retry later.'},429);
  try{
  // Fetch detail server-side; never trust browser-supplied title, price or provenance.
- const item=normalizeCJ(await cjProductCall(db,c,'/product/query',new URLSearchParams({pid:d.pid})),true);
+ const raw=await cjProductCall(db,c,'/product/query',new URLSearchParams({pid:d.pid}));const item=normalizeCJ(raw,true);
  if(!item||item.external_id!==d.pid)return json({error:'CJ returned no matching product'},404);
  const id=crypto.randomUUID();
+ let snapshot:string|null=null;try{const detail=normalizeCJDetails(raw);const serialized=JSON.stringify(detail);if(detail.pid===d.pid&&detail.variants.length&&serialized.length<=500000)snapshot=serialized;}catch{/* basic import remains available if full detail is incomplete */}
  const inserted=await db.prepare("INSERT INTO product_imports(id,provider,external_id,source_url,title,description,source_currency,source_price_minor,origin,actor_id,source_image_url,source_sku,source_price_display,source_fetched_at) VALUES (?,'cj',?,?,?,?,?,?,'api',?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(provider,external_id) DO NOTHING RETURNING id").bind(id,item.external_id,item.source_url,item.title,item.description,item.source_currency,item.source_price_minor,actor,item.source_image_url,item.source_sku,item.source_price_display).first();
- if(inserted)return json({id,status:'draft'},201);const saved=await db.prepare("SELECT id FROM product_imports WHERE provider='cj' AND external_id=?").bind(d.pid).first<{id:string}>();return saved?json({id:saved.id,existing:true}):json({error:'Import could not be saved'},409);
- }catch(e){return json({error:safeError(e)},502);}
+ if(inserted){if(snapshot)await db.prepare('INSERT INTO cj_import_details(import_id,snapshot_json,actor_id) VALUES (?,?,?) ON CONFLICT(import_id) DO NOTHING').bind(id,snapshot,actor).run();return json({id,status:'draft',details_cached:!!snapshot},201);}const saved=await db.prepare("SELECT id FROM product_imports WHERE provider='cj' AND external_id=?").bind(d.pid).first<{id:string}>();return saved?json({id:saved.id,existing:true}):json({error:'Import could not be saved'},409);
+ }catch(e){const failure=cjFailure(e);return json({error:safeError(e)},failure.status,failure.headers);}
 }
