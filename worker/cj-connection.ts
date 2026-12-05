@@ -15,14 +15,15 @@ async function fingerprint(c:CJConfig){return hex(new Uint8Array(await crypto.su
 async function encryptionKey(c:CJConfig){return crypto.subtle.importKey('raw',bytes(c.CJ_TOKEN_ENCRYPTION_KEY!),{name:'AES-GCM'},false,['encrypt','decrypt']);}
 async function seal(c:CJConfig,t:Tokens){const iv=crypto.getRandomValues(new Uint8Array(12));const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv},await encryptionKey(c),encoder.encode(JSON.stringify(t)));return b64(iv)+'.'+b64(new Uint8Array(encrypted));}
 async function unseal(c:CJConfig,s:string):Promise<Tokens>{const [iv,data]=s.split('.');return JSON.parse(decoder.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(iv)},await encryptionKey(c),unb64(data))));}
-class CJError extends Error{constructor(public code:number,public status:number,public stage:string='connection',public detail:string='request rejected',public requestId:string=''){super('CJ request failed');}}
+class CJError extends Error{constructor(public code:number,public status:number,public stage:string='connection',public detail:string='request rejected',public requestId:string='',public retrySeconds:number=0){super('CJ request failed');}}
 async function cjCall(path:'/authentication/getAccessToken'|'/authentication/refreshAccessToken'|'/setting/get'|'/product/listV2'|'/product/query',payload?:Record<string,string>,token?:string,fetcher:typeof fetch=(input,init)=>globalThis.fetch(input,init),query?:URLSearchParams){
  const stage=path.endsWith('getAccessToken')?'API key authentication':path.endsWith('refreshAccessToken')?'Token renewal':path.startsWith('/product/')?'Product retrieval':'Account settings verification';
  let r:Response;try{r=await fetcher(base+path+(query?'?'+query.toString():''),{method:payload?'POST':'GET',headers:{'Accept':'application/json',...(payload?{'Content-Type':'application/json'}:{}),...(token?{'CJ-Access-Token':token}:{})},...(payload?{body:JSON.stringify(payload)}:{}),redirect:'manual',signal:AbortSignal.timeout(20000)});}catch(e){throw new CJError(0,502,stage,e instanceof Error&&['TimeoutError','AbortError'].includes(e.name)?'network timeout':'network request failed');}
  // Never forward API credentials or tokens to a redirect destination.
  if(r.status>=300&&r.status<400)throw new CJError(0,r.status,stage,'CJ returned a redirect; credentials were not forwarded');
- let data:any;try{data=await r.json();}catch{throw new CJError(0,r.status,stage,'non-JSON upstream response');}
- if(!r.ok||data?.result!==true||![0,200].includes(data.code)||!data.data)throw new CJError(Number.isSafeInteger(Number(data?.code))?Number(data.code):0,r.status,stage,'CJ rejected the request',typeof data?.requestId==='string'&&/^[a-fA-F0-9-]{36}$/.test(data.requestId)?data.requestId:'');
+ const retryHeader=r.headers.get('Retry-After');const retrySeconds=retryHeader?Math.max(0,Math.min(86400,/^\d+$/.test(retryHeader)?Number(retryHeader):Math.ceil((Date.parse(retryHeader)-Date.now())/1000)||0)):0;
+ let data:any;try{data=await r.json();}catch{throw new CJError(0,r.status,stage,'non-JSON upstream response','',retrySeconds);}
+ if(!r.ok||data?.result!==true||![0,200].includes(data.code)||!data.data)throw new CJError(Number.isSafeInteger(Number(data?.code))?Number(data.code):0,r.status,stage,'CJ rejected the request',typeof data?.requestId==='string'&&/^[a-fA-F0-9-]{36}$/.test(data.requestId)?data.requestId:'',retrySeconds);
  return data.data;
 }
 function tokens(d:any):Tokens{
@@ -40,11 +41,21 @@ export async function cjStatus(db:AuthDB,c:CJConfig){
 export function safeError(e:unknown){
  if(!(e instanceof CJError))return 'Connection test failed during local processing. Check Worker logs and configuration.';
  let hint=e.detail;
- if(e.status===429||e.code===1600200)hint='CJ rate limit reached. Retry later.';
+ if(e.status===429||e.code===1600200)hint=e.code===0&&e.detail.startsWith('Another')?e.detail:'CJ rate limit reached. Retry after '+Math.max(1,e.retrySeconds||60)+' seconds.';
  else if(e.code===16900500)hint='CJ API points exhausted. Check your CJ account.';
  else if(e.code===1600014)hint='CJ API access disabled or unauthorized. Check CJ account authorization.';
  else if([1600001,1600004,1600005,1600006,1600008,1601000].includes(e.code))hint='CJ rejected authentication. Check activated API key and account authorization.';
  return e.stage+': '+hint+' (HTTP '+e.status+(e.code?', CJ code '+e.code:'')+').'+(e.requestId?' CJ request ID: '+e.requestId:'');
+}
+export function cjFailure(e:unknown){const limited=e instanceof CJError&&(e.status===429||e.code===1600200);return {status:limited?429:502,headers:limited?{'Retry-After':String(Math.max(1,e.retrySeconds||60))}:{} as Record<string,string>};}
+const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
+async function acquireProductLease(db:AuthDB,lease:string){
+ const deadline=Date.now()+8000;
+ while(true){const time=now();const acquired=await db.prepare("UPDATE cj_connection SET lease_id=?,lease_until=? WHERE id=1 AND lease_until<=? AND retry_after<=? RETURNING id").bind(lease,time+180,time,time).first();if(acquired)return;
+ const state=await row(db);const wait=Math.max(1,state.retry_after-time);
+ if(Date.now()+wait*1000>deadline)throw new CJError(0,429,'Product retrieval','Another CJ request is running or cooling down. Retry after '+wait+' seconds.','',wait);
+ await sleep(Math.min(1000,Math.max(250,wait*1000)));
+ }
 }
 export async function cjConnection(req:Request,db:AuthDB,c:CJConfig,actor:string,fetcher:typeof fetch=(input,init)=>globalThis.fetch(input,init)):Promise<Response>{
  if(req.method==='GET')return json(await cjStatus(db,c));
@@ -70,16 +81,15 @@ export async function cjConnection(req:Request,db:AuthDB,c:CJConfig,actor:string
  const sandbox=settings.isSandbox===true||settings.isSandbox===1?1:settings.isSandbox===false||settings.isSandbox===0?0:null;
  await db.batch([db.prepare('UPDATE cj_connection SET checked_at=?,sandbox=?,last_error=NULL,lease_id=NULL,lease_until=0 WHERE id=1 AND lease_id=?').bind(now(),sandbox,lease),db.prepare("INSERT INTO audit_events(id,actor_id,action,entity_type,entity_id) VALUES (?,?,'connection_test','integration','cj')").bind(crypto.randomUUID(),actor)]);
  return json(await cjStatus(db,c));
- }catch(e){const message=safeError(e);console.warn('CJ_CONNECTION_FAILURE',message);await db.prepare('UPDATE cj_connection SET last_error=?,encrypted_tokens=CASE WHEN key_fingerprint=? THEN encrypted_tokens ELSE NULL END,access_expires_at=CASE WHEN key_fingerprint=? THEN access_expires_at ELSE NULL END,refresh_expires_at=CASE WHEN key_fingerprint=? THEN refresh_expires_at ELSE NULL END,key_fingerprint=?,checked_at=NULL,sandbox=NULL,lease_id=NULL,lease_until=0,retry_after=? WHERE id=1 AND lease_id=?').bind(message,fp,fp,fp,fp,now()+60,lease).run();return json({error:message},502);}
+ }catch(e){const message=safeError(e);console.warn('CJ_CONNECTION_FAILURE',message);await db.prepare('UPDATE cj_connection SET last_error=?,encrypted_tokens=CASE WHEN key_fingerprint=? THEN encrypted_tokens ELSE NULL END,access_expires_at=CASE WHEN key_fingerprint=? THEN access_expires_at ELSE NULL END,refresh_expires_at=CASE WHEN key_fingerprint=? THEN refresh_expires_at ELSE NULL END,key_fingerprint=?,checked_at=NULL,sandbox=NULL,lease_id=NULL,lease_until=0,retry_after=? WHERE id=1 AND lease_id=?').bind(message,fp,fp,fp,fp,now()+Math.max(60,e instanceof CJError?e.retrySeconds:0),lease).run();return json({error:message},cjFailure(e).status);}
 }
 
  // Shared product transport: serialized against connection tests, renew before use,
  // and retry authentication once. Never return or expose tokens to the caller.
  export async function cjProductCall(db:AuthDB,c:CJConfig,path:'/product/listV2'|'/product/query',query:URLSearchParams,fetcher:typeof fetch=(input,init)=>globalThis.fetch(input,init)){
  if(!valid(c))throw new CJError(0,503,'Product retrieval','CJ configuration required');
- const time=now(),lease=crypto.randomUUID(),fp=await fingerprint(c);
- const acquired=await db.prepare("UPDATE cj_connection SET lease_id=?,lease_until=?,retry_after=? WHERE id=1 AND lease_until<=? AND retry_after<=? RETURNING id").bind(lease,time+180,time+2,time,time).first();
- if(!acquired)throw new CJError(0,429,'Product retrieval','Another CJ request is running or cooling down. Retry shortly.');
+ const lease=crypto.randomUUID(),fp=await fingerprint(c);
+ await acquireProductLease(db,lease);
  let cooldown=2;
  try{
  const r=await row(db);
@@ -90,7 +100,7 @@ export async function cjConnection(req:Request,db:AuthDB,c:CJConfig,actor:string
  async function renew(old:Tokens|null){if(old&&old.refreshExpiry>now()+60){try{return tokens(await cjCall('/authentication/refreshAccessToken',{refreshToken:old.refresh},undefined,paced));}catch(e){if(!(e instanceof CJError)||e.code!==1600003)throw e;}}return tokens(await cjCall('/authentication/getAccessToken',{apiKey:c.CJ_API_KEY!.trim()},undefined,paced));}
  async function persist(value:Tokens){const changed=await db.prepare('UPDATE cj_connection SET encrypted_tokens=?,key_fingerprint=?,access_expires_at=?,refresh_expires_at=?,checked_at=CASE WHEN key_fingerprint=? THEN checked_at ELSE NULL END,sandbox=CASE WHEN key_fingerprint=? THEN sandbox ELSE NULL END WHERE id=1 AND lease_id=? RETURNING id').bind(await seal(c,value),fp,value.accessExpiry,value.refreshExpiry,fp,fp,lease).first();if(!changed)throw Error('CJ lease lost');}
  if(!t||t.accessExpiry<=now()+60){t=await renew(t);await persist(t);}
- try{return await cjCall(path,undefined,t.access,paced,query);}catch(e){if(!(e instanceof CJError)||e.code!==1600001)throw e;t=await renew(t);await persist(t);return await cjCall(path,undefined,t.access,paced,query);}
- }catch(e){cooldown=e instanceof CJError&&(e.status===429||e.code===1600200||e.code===16900500)?60:5;throw e;}
+ try{return await cjCall(path,undefined,t.access,paced,query);}catch(e){if(!(e instanceof CJError))throw e;if(e.status===429||e.code===1600200){if(e.retrySeconds>3)throw e;await sleep(Math.max(2500,e.retrySeconds*1000));return await cjCall(path,undefined,t.access,paced,query);}if(e.code!==1600001)throw e;t=await renew(t);await persist(t);return await cjCall(path,undefined,t.access,paced,query);}
+ }catch(e){cooldown=e instanceof CJError&&(e.status===429||e.code===1600200||e.code===16900500)?Math.max(60,e.retrySeconds):5;throw e;}
  finally{await db.prepare('UPDATE cj_connection SET lease_id=NULL,lease_until=0,retry_after=? WHERE id=1 AND lease_id=?').bind(now()+cooldown,lease).run();}
  }
