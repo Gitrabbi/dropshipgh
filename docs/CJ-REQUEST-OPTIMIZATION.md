@@ -1,0 +1,7 @@
+# PR48: CJ request optimization
+
+The D1 connection lease coordinates product requests across Worker instances and connection tests. Product requests wait up to eight seconds for a short local cooldown or occupied lease. The existing intra-request pacing remains. A product GET can retry once after a short upstream rate limit; longer Retry-After values are respected through shared cooldown rather than keeping a Worker request open. No unlimited retries. Product endpoints return HTTP 429 and Retry-After when rate limited. Long queues are not background jobs.
+
+A new import normalizes and persists complete images and variants from its initial product query. Express Listing already loads stored details first, so this avoids its second query. Incomplete snapshots fall back to normal enrichment. Existing imports are untouched; manual refresh remains available. This is persisted import-detail reuse, not a general search cache or live stock/price synchronization. No migration or new secrets required.
+
+Acceptance: search then immediately import; confirm complete import has a snapshot and Express Listing opens without another CJ query; test incomplete details fallback; concurrent requests should serialize or receive a bounded 429; simulate upstream HTTP 429 with short and long Retry-After; ensure no duplicate draft or token disclosure. Run build and existing test suite before merge. Live CJ validation remains required.
