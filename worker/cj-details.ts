@@ -1,6 +1,6 @@
 import {body,rate,type AuthDB} from './auth';
-import {cjProductCall,safeError,type CJConfig} from './cj-connection';
-const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+import {cjProductCall,safeError,cjFailure,type CJConfig} from './cj-connection';
+const json=(d:unknown,status=200,headers:Record<string,string>={})=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
 const str=(v:unknown,max=200)=>typeof v==='string'?v.trim().slice(0,max):'';
 const id=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(v);
 export function safeCJImage(v:unknown){if(typeof v!=='string'||v.length>2048)return null;try{const u=new URL(v),h=u.hostname;return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&(h==='cjdropshipping.com'||h.endsWith('.cjdropshipping.com')||/^cc-[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com$/.test(h))?u.href:null;}catch{return null;}}
@@ -38,7 +38,7 @@ export async function cjDetails(req:Request,db:AuthDB,c:CJConfig,path:string,act
  const d=await body(req,4096);if(!d||d.revision!==item.revision)return json({error:'Draft changed. Refresh before enriching.'},409);
  if(!await rate(db,'cj:products:'+actor,30))return json({error:'Product request limit reached. Retry later.'},429);
  let snap:Snapshot;
- try{snap=normalizeCJDetails(await cjProductCall(db,c,'/product/query',new URLSearchParams({pid:item.external_id})));}catch(e){return json({error:e instanceof Error&&e.message.startsWith('CJ ')&&!(e.message==='CJ request failed')?e.message:safeError(e)},502);}
+ try{snap=normalizeCJDetails(await cjProductCall(db,c,'/product/query',new URLSearchParams({pid:item.external_id})));}catch(e){const failure=cjFailure(e);return json({error:e instanceof Error&&e.message.startsWith('CJ ')&&!(e.message==='CJ request failed')?e.message:safeError(e)},failure.status,failure.headers);}
  if(snap.pid!==item.external_id)return json({error:'CJ returned a different product'},502);
  if(!snap.variants.length)return json({error:'CJ did not supply any variants. Draft unchanged.'},422);
  const data=JSON.stringify(snap);if(data.length>500000)return json({error:'Product details exceed the review size limit'},422);
