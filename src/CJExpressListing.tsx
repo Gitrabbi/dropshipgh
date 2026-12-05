@@ -6,7 +6,7 @@ type Row={id:string;provider:string;external_id:string;source_url:string;title:s
 type Choice={id:string;name:string;active?:number;verification_status?:string;country_code?:string};
 type Pricing={fx:{rate_decimal:string;revision:number}|null;snapshot_revision:number|null;variants:{vid:string;label:string;price_usd:string|null;estimate:{revision:number;stale:boolean;inputs:unknown;totals:{selling_pesewas:number}}|null}[]};
 type Details={data:{description:string;images:string[]}|null};
-type Publication={ready:boolean;approved:boolean;slug:string;checks:{label:string;ok:boolean}[];fx_revision:number;snapshot_revision:number;variants:{vid:string;price_pesewas:number|null}[]};
+type Publication={images:string[];ready:boolean;approved:boolean;slug:string;checks:{label:string;ok:boolean}[];fx_revision:number;snapshot_revision:number;variants:{vid:string;price_pesewas:number|null}[]};
 const labels:Record<CostKey,string>={freight:'International freight',insurance:'Insurance',duty:'Import duty',import_taxes:'Import taxes',handling:'Handling',local_delivery:'Local delivery',other_cost:'Other costs',service_fee:'Service fee',customer_tax:'Customer tax'};
 async function api<T>(url:string,data?:unknown,method='POST'):Promise<T>{const r=await fetch(url,data===undefined?{cache:'no-store'}:{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d;}
 const money=(p:number)=>new Intl.NumberFormat('en-GH',{style:'currency',currency:'GHS'}).format(p/100);
