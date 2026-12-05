@@ -56,7 +56,7 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
  return cjDetails(request,db,cjConfig,path,p.user.id);
  }
- if(path==='/api/admin/catalogue-fx'||/^\/api\/admin\/product-imports\/[^/]+\/pricing$/.test(path)){
+ if(path==='/api/admin/cj-pricing-profiles'||path==='/api/admin/catalogue-fx'||/^\/api\/admin\/product-imports\/[^/]+\/pricing$/.test(path)){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
  return cataloguePricingApi(request,db,path,p.user.id);
  }
