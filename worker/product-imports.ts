@@ -29,16 +29,24 @@ export async function productImports(req:Request,db:AuthDB,path:string,actor:str
  const key=crypto.randomUUID(),slug='import-'+key;
  const extra:AuthStatement[]=[];
  if(old.provider==='cj'){
- const detail=await db.prepare('SELECT snapshot_json FROM cj_import_details WHERE import_id=?').bind(id).first<{snapshot_json:string}>();
+ const detail=await db.prepare('SELECT snapshot_json,revision FROM cj_import_details WHERE import_id=?').bind(id).first<{snapshot_json:string;revision:number}>();
  if(!detail)return json({error:'Fetch CJ product details before transferring this draft'},400);
  const snapshot=JSON.parse(detail.snapshot_json) as CJDetailSnapshot;
  if(!snapshot.variants.length||snapshot.variants.every(v=>v.combined))return json({error:'No supported individual variants are available'},400);
- for(const v of snapshot.variants.filter(v=>!v.combined)){
+ const supported=snapshot.variants.filter(v=>!v.combined);
+ const selective=d.variant_ids!==undefined||d.image_urls!==undefined;
+ if(selective&&d.snapshot_revision!==detail.revision)return json({error:'Supplier details changed. Reopen listing and review selections.'},409);
+ const ids=d.variant_ids===undefined?supported.map(v=>v.vid):d.variant_ids;
+ const gallery=d.image_urls===undefined?snapshot.images:d.image_urls;
+ if(!Array.isArray(ids)||!ids.length||ids.length>150||new Set(ids).size!==ids.length||!ids.every((v:unknown)=>typeof v==='string'&&supported.some(x=>x.vid===v)))return json({error:'Select at least one valid supported variant'},400);
+ if(!Array.isArray(gallery)||gallery.length>30||new Set(gallery).size!==gallery.length||!gallery.every((u:unknown)=>typeof u==='string'&&snapshot.images.includes(u))||(selective&&!gallery.length))return json({error:'Select at least one valid supplier image'},400);
+ extra.push(db.prepare("INSERT INTO audit_events(id,actor_id,action,entity_type,entity_id,metadata_json) SELECT ?,?,'cj_selection','product_imports',CASE WHEN EXISTS(SELECT 1 FROM cj_import_details WHERE import_id=? AND revision=?) THEN ? ELSE NULL END,?").bind(crypto.randomUUID(),actor,id,detail.revision,id,JSON.stringify({variant_ids:ids,image_urls:gallery})));
+ for(const v of supported.filter(v=>ids.includes(v.vid))){
  const variant=crypto.randomUUID();
  extra.push(db.prepare("INSERT INTO product_variants(id,product_id,sku,label,options_json,active) VALUES (?,?,?,?,?,0)").bind(variant,key,'cj-'+variant,v.label,JSON.stringify({'CJ option':v.label})));
  extra.push(db.prepare('INSERT INTO import_variant_mappings(import_id,external_variant_id,variant_id) VALUES (?,?,?)').bind(id,v.vid,variant));
  }
- for(const [i,url] of snapshot.images.entries())extra.push(db.prepare('INSERT INTO product_images(id,product_id,source_url,sort_order) VALUES (?,?,?,?)').bind(crypto.randomUUID(),key,url,i));
+ for(const [i,url] of (gallery as string[]).entries())extra.push(db.prepare('INSERT INTO product_images(id,product_id,source_url,sort_order) VALUES (?,?,?,?)').bind(crypto.randomUUID(),key,url,i));
  for(const [name,value] of [['Supplier category',snapshot.category],['Selling unit',snapshot.unit],['Product weight (g)',snapshot.weight_g===null?'':String(snapshot.weight_g)]])if(value)extra.push(db.prepare('INSERT INTO product_specifications(product_id,name,value) VALUES (?,?,?)').bind(key,name,value));
  }
  // A conditional update followed by a trigger-free insert would risk orphan products.
