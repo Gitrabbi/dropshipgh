@@ -1,0 +1,1 @@
+CREATE TABLE cj_supplier_sync (import_id TEXT PRIMARY KEY REFERENCES product_imports(id) ON DELETE CASCADE, snapshot_revision INTEGER NOT NULL, observation_json TEXT NOT NULL CHECK(json_valid(observation_json)), checked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, actor_id TEXT NOT NULL);
