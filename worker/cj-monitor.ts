@@ -41,7 +41,7 @@ export async function runMonitor(db:AuthDB,c:CJConfig,actor:string,ids:string[]|
 export async function scheduledMonitor(db:AuthDB,c:CJConfig){
  const state=await settings(db);if(!state?.enabled||!state.actor_id||c.CJ_ENABLED!=='true')return;
  // A verified active administrator must still own the saved schedule.
- const owner=await db.prepare("SELECT u.id FROM user_profiles u JOIN user_roles r ON r.user_id=u.id WHERE u.id=? AND u.status='active' AND u.email_verified_at IS NOT NULL AND r.role_id='admin'").bind(state.actor_id).first();
+ const owner=await db.prepare("SELECT u.id FROM user_profiles u JOIN user_roles r ON r.user_id=u.id JOIN auth_credentials c ON c.user_id=u.id WHERE u.id=? AND u.status='active' AND c.email_verified_at IS NOT NULL AND r.role_id='admin'").bind(state.actor_id).first();
  if(!owner)return;
  await runMonitor(db,c,state.actor_id);
 }
