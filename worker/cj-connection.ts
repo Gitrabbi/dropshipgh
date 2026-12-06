@@ -16,14 +16,14 @@ async function encryptionKey(c:CJConfig){return crypto.subtle.importKey('raw',by
 async function seal(c:CJConfig,t:Tokens){const iv=crypto.getRandomValues(new Uint8Array(12));const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv},await encryptionKey(c),encoder.encode(JSON.stringify(t)));return b64(iv)+'.'+b64(new Uint8Array(encrypted));}
 async function unseal(c:CJConfig,s:string):Promise<Tokens>{const [iv,data]=s.split('.');return JSON.parse(decoder.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(iv)},await encryptionKey(c),unb64(data))));}
 class CJError extends Error{constructor(public code:number,public status:number,public stage:string='connection',public detail:string='request rejected',public requestId:string='',public retrySeconds:number=0){super('CJ request failed');}}
-async function cjCall(path:'/authentication/getAccessToken'|'/authentication/refreshAccessToken'|'/setting/get'|'/product/listV2'|'/product/query',payload?:Record<string,string>,token?:string,fetcher:typeof fetch=(input,init)=>globalThis.fetch(input,init),query?:URLSearchParams){
+async function cjCall(path:'/authentication/getAccessToken'|'/authentication/refreshAccessToken'|'/setting/get'|'/product/listV2'|'/product/query'|'/product/stock/getInventoryByPid',payload?:Record<string,string>,token?:string,fetcher:typeof fetch=(input,init)=>globalThis.fetch(input,init),query?:URLSearchParams){
  const stage=path.endsWith('getAccessToken')?'API key authentication':path.endsWith('refreshAccessToken')?'Token renewal':path.startsWith('/product/')?'Product retrieval':'Account settings verification';
  let r:Response;try{r=await fetcher(base+path+(query?'?'+query.toString():''),{method:payload?'POST':'GET',headers:{'Accept':'application/json',...(payload?{'Content-Type':'application/json'}:{}),...(token?{'CJ-Access-Token':token}:{})},...(payload?{body:JSON.stringify(payload)}:{}),redirect:'manual',signal:AbortSignal.timeout(20000)});}catch(e){throw new CJError(0,502,stage,e instanceof Error&&['TimeoutError','AbortError'].includes(e.name)?'network timeout':'network request failed');}
  // Never forward API credentials or tokens to a redirect destination.
  if(r.status>=300&&r.status<400)throw new CJError(0,r.status,stage,'CJ returned a redirect; credentials were not forwarded');
  const retryHeader=r.headers.get('Retry-After');const retrySeconds=retryHeader?Math.max(0,Math.min(86400,/^\d+$/.test(retryHeader)?Number(retryHeader):Math.ceil((Date.parse(retryHeader)-Date.now())/1000)||0)):0;
  let data:any;try{data=await r.json();}catch{throw new CJError(0,r.status,stage,'non-JSON upstream response','',retrySeconds);}
- if(!r.ok||data?.result!==true||![0,200].includes(data.code)||!data.data)throw new CJError(Number.isSafeInteger(Number(data?.code))?Number(data.code):0,r.status,stage,'CJ rejected the request',typeof data?.requestId==='string'&&/^[a-fA-F0-9-]{36}$/.test(data.requestId)?data.requestId:'',retrySeconds);
+ if(!r.ok||(data?.result!==true&&!(path==='/product/stock/getInventoryByPid'&&data?.success===true))||![0,200].includes(data.code)||!data.data)throw new CJError(Number.isSafeInteger(Number(data?.code))?Number(data.code):0,r.status,stage,'CJ rejected the request',typeof data?.requestId==='string'&&/^[a-fA-F0-9-]{36}$/.test(data.requestId)?data.requestId:'',retrySeconds);
  return data.data;
 }
 function tokens(d:any):Tokens{
@@ -86,7 +86,7 @@ export async function cjConnection(req:Request,db:AuthDB,c:CJConfig,actor:string
 
  // Shared product transport: serialized against connection tests, renew before use,
  // and retry authentication once. Never return or expose tokens to the caller.
- export async function cjProductCall(db:AuthDB,c:CJConfig,path:'/product/listV2'|'/product/query',query:URLSearchParams,fetcher:typeof fetch=(input,init)=>globalThis.fetch(input,init)){
+ export async function cjProductCall(db:AuthDB,c:CJConfig,path:'/product/listV2'|'/product/query'|'/product/stock/getInventoryByPid',query:URLSearchParams,fetcher:typeof fetch=(input,init)=>globalThis.fetch(input,init)){
  if(!valid(c))throw new CJError(0,503,'Product retrieval','CJ configuration required');
  const lease=crypto.randomUUID(),fp=await fingerprint(c);
  await acquireProductLease(db,lease);
