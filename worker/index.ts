@@ -1,3 +1,4 @@
+import {eligible,joins} from './catalogue-eligibility';
 import {customerVerification} from './customer-verification';
 import {scheduledMonitor} from './cj-monitor';
 import {publicDelivery} from './ghana-delivery';
@@ -8,8 +9,6 @@ import {protectedApi} from './access';
 import {auth, type AuthDB} from './auth';
 interface Env extends CJConfig {SOURCE_PHOTOS_ENABLED?:string; SOURCING_ENABLED?:string;PASSWORD_RECOVERY_ENABLED?:string; EMAIL?:RecoveryEmail; RECOVERY_FROM_EMAIL?:string; RECOVERY_ORIGIN?:string;ADMIN_SETUP_SECRET?:string; ADMIN_SETUP_EMAIL?:string; ADMIN_SETUP_ENABLED?:string; AUTH_ENABLED?:string; REGISTRATION_ENABLED?:string; DB: AuthDB; ASSETS:{fetch(request:Request):Promise<Response>}}
 const json=(body:unknown,status=200,extra:Record<string,string>={})=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra}});
-const eligible="p.status='active' AND c.active=1 AND v.active=1 AND o.status='active' AND o.verified_at IS NOT NULL AND s.verification_status='verified' AND (NOT EXISTS(SELECT 1 FROM product_imports i WHERE i.product_id=p.id AND i.provider='cj') OR EXISTS(SELECT 1 FROM cj_publications pub JOIN product_imports i ON i.id=pub.import_id JOIN cj_published_offers po ON po.import_id=i.id JOIN cj_variant_pricing e ON e.import_id=i.id AND e.external_variant_id=po.external_variant_id JOIN cj_import_details d ON d.import_id=i.id JOIN catalogue_fx fx ON fx.id=1 JOIN import_variant_mappings m ON m.import_id=i.id AND m.external_variant_id=po.external_variant_id WHERE i.product_id=p.id AND i.supplier_id=s.id AND pub.approved=1 AND po.offer_id=o.id AND m.variant_id=v.id AND po.price_revision=e.revision AND e.snapshot_revision=d.revision AND e.fx_revision=fx.revision AND o.price_pesewas=json_extract(e.totals_json,'$.selling_pesewas') AND o.stock_status='unknown'))";
-const joins=" FROM products p JOIN categories c ON c.id=p.category_id JOIN product_variants v ON v.product_id=p.id JOIN supplier_offers o ON o.variant_id=v.id JOIN suppliers s ON s.id=o.supplier_id ";
 export default {async scheduled(_event:unknown,env:Env){await scheduledMonitor(env.DB,env);},async fetch(request:Request,env:Env):Promise<Response>{
  const url=new URL(request.url),path=url.pathname.replace(/\/$/,'')||'/';
  if(path!=='/api'&&!path.startsWith('/api/'))return env.ASSETS.fetch(request);

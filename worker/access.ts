@@ -1,3 +1,4 @@
+import {checkout} from './checkout';
 import {customerAccount} from './customer-account';
 import {monitorApi} from './cj-monitor';
 import {adminDelivery} from './ghana-delivery';
@@ -33,6 +34,10 @@ const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,
 export async function protectedApi(request:Request,db:AuthDB,path:string,enabled:boolean,sourcingEnabled=false,photosEnabled=false,cjConfig:CJConfig={}){
  if(!enabled)return json({error:'Account access is not yet enabled'},503);
  const p=await principal(request,db);if(!p)return json({error:'Authentication required'},401);
+ if(path==='/api/account/checkout'){
+ if(!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Verified customer account required'},403);
+ return checkout(request,db,p.user.id);
+ }
  if(['/api/account/addresses','/api/account/wishlist'].includes(path)){
  if(!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Verified customer account required'},403);
  return customerAccount(request,db,path,p.user.id);
