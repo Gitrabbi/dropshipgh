@@ -1,3 +1,4 @@
+import {cjShipping} from './cj-shipping';
 import {cjSync} from './cj-sync';
 import {publication} from './cj-publication';
 import {cataloguePricingApi} from './catalogue-pricing';
@@ -56,6 +57,10 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  if(/^\/api\/admin\/product-imports\/[^/]+\/cj-details$/.test(path)){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
  return cjDetails(request,db,cjConfig,path,p.user.id);
+ }
+ if(/^\/api\/admin\/product-imports\/[^/]+\/shipping$/.test(path)){
+ if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
+ return cjShipping(request,db,cjConfig,path,p.user.id);
  }
  if(/^\/api\/admin\/product-imports\/[^/]+\/supplier-sync$/.test(path)){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
