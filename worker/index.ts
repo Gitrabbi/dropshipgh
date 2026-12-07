@@ -1,3 +1,4 @@
+import {paystackWebhook,type PaymentConfig} from './paystack';
 import {eligible,joins} from './catalogue-eligibility';
 import {customerVerification} from './customer-verification';
 import {scheduledMonitor} from './cj-monitor';
@@ -7,12 +8,13 @@ import {passwordApi,type RecoveryEmail} from './password';
 import {adminSetup} from './admin-setup';
 import {protectedApi} from './access';
 import {auth, type AuthDB} from './auth';
-interface Env extends CJConfig {SOURCE_PHOTOS_ENABLED?:string; SOURCING_ENABLED?:string;PASSWORD_RECOVERY_ENABLED?:string; EMAIL?:RecoveryEmail; RECOVERY_FROM_EMAIL?:string; RECOVERY_ORIGIN?:string;ADMIN_SETUP_SECRET?:string; ADMIN_SETUP_EMAIL?:string; ADMIN_SETUP_ENABLED?:string; AUTH_ENABLED?:string; REGISTRATION_ENABLED?:string; DB: AuthDB; ASSETS:{fetch(request:Request):Promise<Response>}}
+interface Env extends CJConfig,PaymentConfig {SOURCE_PHOTOS_ENABLED?:string; SOURCING_ENABLED?:string;PASSWORD_RECOVERY_ENABLED?:string; EMAIL?:RecoveryEmail; RECOVERY_FROM_EMAIL?:string; RECOVERY_ORIGIN?:string;ADMIN_SETUP_SECRET?:string; ADMIN_SETUP_EMAIL?:string; ADMIN_SETUP_ENABLED?:string; AUTH_ENABLED?:string; REGISTRATION_ENABLED?:string; DB: AuthDB; ASSETS:{fetch(request:Request):Promise<Response>}}
 const json=(body:unknown,status=200,extra:Record<string,string>={})=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra}});
 export default {async scheduled(_event:unknown,env:Env){await scheduledMonitor(env.DB,env);},async fetch(request:Request,env:Env):Promise<Response>{
  const url=new URL(request.url),path=url.pathname.replace(/\/$/,'')||'/';
  if(path!=='/api'&&!path.startsWith('/api/'))return env.ASSETS.fetch(request);
  try{
+ if(path==='/api/paystack/webhook')return paystackWebhook(request,env.DB,env);
  if(path==='/api/admin-setup')return await adminSetup(request,env);
  if(['/api/auth/forgot-password','/api/auth/reset-password','/api/auth/change-password'].includes(path))return await passwordApi(request,env,path);
  if(['/api/auth/send-verification','/api/auth/verify-email'].includes(path))return customerVerification(request,env,path);
