@@ -1,3 +1,4 @@
+import {adminDelivery} from './ghana-delivery';
 import {cjShipping} from './cj-shipping';
 import {cjSync} from './cj-sync';
 import {publication} from './cj-publication';
@@ -44,6 +45,10 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  if(path==='/api/admin/cj-products'||path==='/api/admin/cj-products/import'){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
  return cjProducts(request,db,cjConfig,path,p.user.id);
+ }
+ if(path==='/api/admin/ghana-delivery'){
+ if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
+ return adminDelivery(request,db,p.user.id);
  }
  if(path==='/api/admin/cj-connection'){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
