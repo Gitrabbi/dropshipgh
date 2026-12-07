@@ -1,3 +1,4 @@
+import {monitorApi} from './cj-monitor';
 import {adminDelivery} from './ghana-delivery';
 import {cjShipping} from './cj-shipping';
 import {cjSync} from './cj-sync';
@@ -49,6 +50,10 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  if(path==='/api/admin/ghana-delivery'){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
  return adminDelivery(request,db,p.user.id);
+ }
+ if(path==='/api/admin/cj-monitor'){
+ if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
+ return monitorApi(request,db,cjConfig,p.user.id);
  }
  if(path==='/api/admin/cj-connection'){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
