@@ -1,3 +1,4 @@
+import {paymentAdmin,paymentCustomer,type PaymentConfig} from './paystack';
 import {checkout} from './checkout';
 import {customerAccount} from './customer-account';
 import {monitorApi} from './cj-monitor';
@@ -31,9 +32,17 @@ export async function principal(request:Request,db:AuthDB){
 export type Principal=NonNullable<Awaited<ReturnType<typeof principal>>>;
 export function permitted(p:Principal,permission:Permission){return p.permissions.includes(permission)&&(permission==='account:read'||!!p.user.email_verified_at);}
 const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...(status===405?{'Allow':'GET'}:{})}});
-export async function protectedApi(request:Request,db:AuthDB,path:string,enabled:boolean,sourcingEnabled=false,photosEnabled=false,cjConfig:CJConfig={}){
+export async function protectedApi(request:Request,db:AuthDB,path:string,enabled:boolean,sourcingEnabled=false,photosEnabled=false,cjConfig:CJConfig&PaymentConfig={}){
  if(!enabled)return json({error:'Account access is not yet enabled'},503);
  const p=await principal(request,db);if(!p)return json({error:'Authentication required'},401);
+ if(path==='/api/admin/payments'){
+ if(!permitted(p,'admin:overview'))return json({error:'Forbidden'},403);
+ return paymentAdmin(request,db,cjConfig,p.user.id);
+ }
+ if(path==='/api/account/payments'){
+ if(!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Verified customer account required'},403);
+ return paymentCustomer(request,db,cjConfig,p.user);
+ }
  if(path==='/api/account/checkout'){
  if(!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Verified customer account required'},403);
  return checkout(request,db,p.user.id);
