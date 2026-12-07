@@ -1,3 +1,4 @@
+import {customerVerification} from './customer-verification';
 import {scheduledMonitor} from './cj-monitor';
 import {publicDelivery} from './ghana-delivery';
 import type {CJConfig} from './cj-connection';
@@ -15,6 +16,7 @@ export default {async scheduled(_event:unknown,env:Env){await scheduledMonitor(e
  try{
  if(path==='/api/admin-setup')return await adminSetup(request,env);
  if(['/api/auth/forgot-password','/api/auth/reset-password','/api/auth/change-password'].includes(path))return await passwordApi(request,env,path);
+ if(['/api/auth/send-verification','/api/auth/verify-email'].includes(path))return customerVerification(request,env,path);
  if(path.startsWith('/api/auth/'))return await auth(request,env.DB,path,env.AUTH_ENABLED==='true',env.AUTH_ENABLED==='true'&&env.REGISTRATION_ENABLED==='true');
  if(/^\/api\/(account|admin|supplier)(\/|$)/.test(path))return await protectedApi(request,env.DB,path,env.AUTH_ENABLED==='true',env.SOURCING_ENABLED==='true',env.SOURCE_PHOTOS_ENABLED==='true',env);
  if(request.method!=='GET')return json({error:'Method not allowed'},405,{'Allow':'GET'});
