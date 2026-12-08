@@ -23,7 +23,7 @@ export async function checkout(req:Request,db:AuthDB,user:string){
  const d=await body(req,16384);if(!d)return json({error:'Invalid request'},400);
  if(d.action==='cancel'){
  if(!valid(d.id))return json({error:'Invalid draft'},400);
- const row=await db.prepare("UPDATE checkout_preparations SET status='cancelled' WHERE id=? AND customer_id=? AND status='draft' RETURNING id").bind(d.id,user).first();return row?json({cancelled:true}):json({error:'Draft unavailable'},404);
+ const row=await db.prepare("UPDATE checkout_preparations SET status='cancelled' WHERE id=? AND customer_id=? AND status='draft' AND NOT EXISTS(SELECT 1 FROM payment_quotes q JOIN payment_transactions t ON t.quote_id=q.id WHERE q.checkout_id=checkout_preparations.id) RETURNING id").bind(d.id,user).first();return row?json({cancelled:true}):json({error:'Draft unavailable'},404);
  }
  if(d.action!=='preview'&&d.action!=='save')return json({error:'Invalid action'},400);
  const lines=normalizeCart(d.lines);if(!lines||!valid(d.address_id)||!valid(d.delivery_id))return json({error:'Choose 1–20 distinct cart items, a saved address and a delivery service'},400);
