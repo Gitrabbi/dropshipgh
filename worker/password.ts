@@ -1,6 +1,7 @@
 import {body,passwordHash,rate,sessionUser,type AuthDB} from './auth';
-export interface RecoveryEmail {send(message:{from:string;to:string;subject:string;text:string}):Promise<{messageId:string}>}
-interface Env {DB:AuthDB;AUTH_ENABLED?:string;PASSWORD_RECOVERY_ENABLED?:string;EMAIL?:RecoveryEmail;RECOVERY_FROM_EMAIL?:string;RECOVERY_ORIGIN?:string}
+import {emailStatus,sendTransactionalEmail,logEmailFailure,type EmailConfig} from './transactional-email';
+export type {RecoveryEmail} from './transactional-email';
+interface Env extends EmailConfig {DB:AuthDB;AUTH_ENABLED?:string;PASSWORD_RECOVERY_ENABLED?:string;RECOVERY_ORIGIN?:string}
 const random=(n:number)=>Array.from(crypto.getRandomValues(new Uint8Array(n)),x=>x.toString(16).padStart(2,'0')).join('');
 const digest=async(s:string)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),x=>x.toString(16).padStart(2,'0')).join('');
 const equal=(a:string,b:string)=>{let d=a.length^b.length;for(let i=0;i<Math.max(a.length,b.length);i++)d|=(a.charCodeAt(i)||0)^(b.charCodeAt(i)||0);return d===0;};
@@ -14,7 +15,7 @@ export async function passwordApi(req:Request,env:Env,path:string):Promise<Respo
  if(req.headers.get('Origin')!==new URL(req.url).origin)return reply({error:'Request origin not allowed'},403);
  const change=path==='/api/auth/change-password',reset=path==='/api/auth/reset-password';
  const origin=env.RECOVERY_ORIGIN||'';
- if(change?env.AUTH_ENABLED!=='true':env.PASSWORD_RECOVERY_ENABLED!=='true'||!env.EMAIL?.send||!env.RECOVERY_FROM_EMAIL||origin!=='https://dropshipgh.com'||new URL(req.url).origin!==origin)return reply({error:'Password service unavailable'},503);
+ if(change?env.AUTH_ENABLED!=='true':env.PASSWORD_RECOVERY_ENABLED!=='true'||(!reset&&!emailStatus(env).configured)||origin!=='https://dropshipgh.com'||new URL(req.url).origin!==origin)return reply({error:'Password service unavailable'},503);
  const data=await body(req);if(!data)return reply({error:'Invalid request'},400);
  const ip=await digest(req.headers.get('CF-Connecting-IP')||'unknown');
  if(!await rate(db,'password:ip:'+ip,20))return reply({error:'Too many attempts. Try again later.'},429);
@@ -43,7 +44,7 @@ export async function passwordApi(req:Request,env:Env,path:string):Promise<Respo
  await db.prepare('INSERT INTO auth_password_resets(user_id,token_hash,expires_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET token_hash=excluded.token_hash,expires_at=excluded.expires_at').bind(row.user_id,tokenHash,now()+1800).run();
  try{
  const link=origin+'/reset-password#token='+token;
- await env.EMAIL!.send({from:env.RECOVERY_FROM_EMAIL!,to:row.email,subject:'DropShipGH password setup or reset',text:'Open this link to set your password: '+link+'\nThis link expires in 30 minutes and can only be used once. If you did not request it, ignore this message.'});
- }catch{await db.prepare('DELETE FROM auth_password_resets WHERE user_id=? AND token_hash=?').bind(row.user_id,tokenHash).run();console.warn('PASSWORD_RECOVERY_DELIVERY_FAILED');}
+ await sendTransactionalEmail(env,{to:row.email,subject:'DropShipGH password setup or reset',text:'Open this link to set your password: '+link+'\nThis link expires in 30 minutes and can only be used once. If you did not request it, ignore this message.'});
+ }catch(e){await db.prepare('DELETE FROM auth_password_resets WHERE user_id=? AND token_hash=?').bind(row.user_id,tokenHash).run();logEmailFailure('password_recovery',env,e);}
  return reply(generic);
 }

@@ -4,11 +4,12 @@ import {customerVerification} from './customer-verification';
 import {scheduledMonitor} from './cj-monitor';
 import {publicDelivery} from './ghana-delivery';
 import type {CJConfig} from './cj-connection';
-import {passwordApi,type RecoveryEmail} from './password';
+import {passwordApi} from './password';
+import type {EmailConfig} from './transactional-email';
 import {adminSetup} from './admin-setup';
 import {protectedApi} from './access';
 import {auth, type AuthDB} from './auth';
-interface Env extends CJConfig,PaymentConfig {SOURCE_PHOTOS_ENABLED?:string; SOURCING_ENABLED?:string;PASSWORD_RECOVERY_ENABLED?:string; EMAIL?:RecoveryEmail; RECOVERY_FROM_EMAIL?:string; RECOVERY_ORIGIN?:string;ADMIN_SETUP_SECRET?:string; ADMIN_SETUP_EMAIL?:string; ADMIN_SETUP_ENABLED?:string; AUTH_ENABLED?:string; REGISTRATION_ENABLED?:string; DB: AuthDB; ASSETS:{fetch(request:Request):Promise<Response>}}
+interface Env extends CJConfig,PaymentConfig,EmailConfig {SOURCE_PHOTOS_ENABLED?:string; SOURCING_ENABLED?:string;PASSWORD_RECOVERY_ENABLED?:string; RECOVERY_ORIGIN?:string;ADMIN_SETUP_SECRET?:string; ADMIN_SETUP_EMAIL?:string; ADMIN_SETUP_ENABLED?:string; AUTH_ENABLED?:string; REGISTRATION_ENABLED?:string; DB: AuthDB; ASSETS:{fetch(request:Request):Promise<Response>}}
 const json=(body:unknown,status=200,extra:Record<string,string>={})=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra}});
 export default {async scheduled(_event:unknown,env:Env){await scheduledMonitor(env.DB,env);},async fetch(request:Request,env:Env):Promise<Response>{
  const url=new URL(request.url),path=url.pathname.replace(/\/$/,'')||'/';

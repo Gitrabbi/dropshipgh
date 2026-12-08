@@ -1,0 +1,29 @@
+export type EmailMessage={from:string;to:string;subject:string;text:string};
+export interface RecoveryEmail {send(message:EmailMessage):Promise<{messageId:string}>}
+export interface EmailConfig {EMAIL_PROVIDER?:string;RESEND_API_KEY?:string;EMAIL_FROM?:string;EMAIL?:RecoveryEmail;RECOVERY_FROM_EMAIL?:string}
+const senderValid=(value:string)=>/^(?:[^<>\r\n]{1,100} <)?[a-zA-Z0-9._+-]+@dropshipgh\.com>?$/.test(value)&&(!value.includes('<')||value.endsWith('>'))&&(!value.endsWith('>')||value.includes('<'));
+export function emailStatus(env:EmailConfig){
+ const provider=(env.EMAIL_PROVIDER||'cloudflare').trim().toLowerCase();
+ if(provider==='resend')return {provider,configured:!!env.RESEND_API_KEY?.trim().startsWith('re_')&&senderValid(env.EMAIL_FROM?.trim()||'')};
+ if(provider==='cloudflare')return {provider,configured:!!env.EMAIL?.send&&!!env.RECOVERY_FROM_EMAIL};
+ return {provider:'invalid',configured:false};
+}
+export class EmailDeliveryError extends Error {
+ constructor(public readonly category:string,public readonly status:number=0){super('Email delivery failed');this.name='EmailDeliveryError';}
+}
+export async function sendTransactionalEmail(env:EmailConfig,message:Omit<EmailMessage,'from'>,transport:typeof fetch=fetch):Promise<{messageId:string}>{
+ const status=emailStatus(env);
+ if(!status.configured)throw new EmailDeliveryError('not_configured');
+ if(status.provider==='cloudflare')return env.EMAIL!.send({...message,from:env.RECOVERY_FROM_EMAIL!});
+ let response:Response;
+ try{response=await transport('https://api.resend.com/emails',{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+env.RESEND_API_KEY!.trim(),'Content-Type':'application/json'},body:JSON.stringify({from:env.EMAIL_FROM!.trim(),to:[message.to],subject:message.subject,text:message.text})});}
+ catch{throw new EmailDeliveryError('network_or_timeout');}
+ if(!response.ok){const category=response.status===401?'invalid_api_key':response.status===403?'permission_or_sender_domain':response.status===429?'provider_rate_limit':response.status===422||response.status===400?'provider_validation':response.status>=500?'provider_unavailable':'provider_rejected';throw new EmailDeliveryError(category,response.status);}
+ let result:unknown;try{result=await response.json();}catch{throw new EmailDeliveryError('invalid_provider_response',response.status);}
+ const id=result&&typeof result==='object'&&'id' in result?result.id:null;
+ if(typeof id!=='string'||!id.trim())throw new EmailDeliveryError('missing_message_id',response.status);
+ return {messageId:id};
+}
+export function logEmailFailure(purpose:string,env:EmailConfig,error:unknown){
+ console.warn('TRANSACTIONAL_EMAIL_FAILED',JSON.stringify({purpose,provider:emailStatus(env).provider,category:error instanceof EmailDeliveryError?error.category:'binding_failure',status:error instanceof EmailDeliveryError?error.status:0}));
+}
