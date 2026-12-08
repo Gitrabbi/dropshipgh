@@ -28,18 +28,20 @@ export async function checkout(req:Request,db:AuthDB,user:string){
  if(d.action!=='preview'&&d.action!=='save')return json({error:'Invalid action'},400);
  const lines=normalizeCart(d.lines);if(!lines||!valid(d.address_id)||!valid(d.delivery_id))return json({error:'Choose 1–20 distinct cart items, a saved address and a delivery service'},400);
  const address=await db.prepare('SELECT id,label,recipient,phone,region,locality,address,digital_address,revision FROM customer_addresses WHERE id=? AND user_id=?').bind(d.address_id,user).first<Address>();
- const delivery=await db.prepare('SELECT id,name,region,locality,method,fee_pesewas,min_days,max_days,pickup_address,revision FROM gh_delivery_options WHERE id=? AND active=1').bind(d.delivery_id).first<Delivery>();
+ const pendingDelivery=d.delivery_id==='request-review';
+ const delivery=pendingDelivery&&address?{id:'request-review',name:'Delivery quotation required',region:address.region,locality:address.locality,method:'delivery',fee_pesewas:0,min_days:0,max_days:0,pickup_address:'',revision:0}:await db.prepare('SELECT id,name,region,locality,method,fee_pesewas,min_days,max_days,pickup_address,revision FROM gh_delivery_options WHERE id=? AND active=1').bind(d.delivery_id).first<Delivery>();
  if(!address||!delivery||address.region!==delivery.region||(delivery.method==='delivery'&&address.locality.trim().toLowerCase()!==delivery.locality.trim().toLowerCase()))return json({error:'Select an active service matching your saved address region and locality'},409);
  const rows=await db.prepare("SELECT p.slug,p.name,v.label,o.id AS offer_id,o.price_pesewas,o.stock_status,o.stock_quantity,o.source_region,(SELECT json_extract(e.inputs_json,'$.local_delivery') FROM cj_published_offers po JOIN cj_variant_pricing e ON e.import_id=po.import_id AND e.external_variant_id=po.external_variant_id WHERE po.offer_id=o.id) AS local_allowance"+joins+"WHERE "+eligible+" AND o.id IN ("+lines.map(()=>'?').join(',')+")").bind(...lines.map(l=>l.offerId)).all<Offer>();
  const items=lines.map(l=>{const o=rows.results.find(x=>x.offer_id===l.offerId&&x.slug===l.slug);return { ...l,name:o?.name||l.slug,label:o?.label||'',unit_pesewas:o?.price_pesewas??null,line_pesewas:o?o.price_pesewas*l.quantity:null,stock:o?.stock_status||'unavailable',source_region:o?.source_region||'',local_allowance:o?.local_allowance??null,blocker:!o?'Offer no longer eligible':o.stock_status!=='in_stock'?'Supplier availability not confirmed':o.stock_quantity!==null&&o.stock_quantity<l.quantity?'Requested quantity exceeds reported stock':null};});
  const subtotal=items.reduce((n,x)=>n+(x.line_pesewas??0),0);
  // International freight and other allowances already embedded in catalogue prices are never added again.
  // Unknown local allowance (manual offers) or nonzero embedded allowance needs human review.
- const review=items.some(x=>x.local_allowance===null||x.local_allowance!==0||x.source_region==='international');
+ const review=pendingDelivery||items.some(x=>x.local_allowance===null||x.local_allowance!==0||x.source_region==='international');
  const local=review?0:delivery.fee_pesewas;
  const total=subtotal+local;
  if(!Number.isSafeInteger(total)||total>100000000000000)return json({error:'Cart exceeds supported monetary range'},400);
  const blockers=items.filter(x=>x.blocker).map(x=>x.name+': '+x.blocker);
+ if(pendingDelivery)blockers.push('No delivery price or date confirmed. Administrator must arrange delivery and review the final quotation.');
  if(review)blockers.push('Review international freight, taxes and any embedded local delivery allowance before payment; local charge is not added yet.');
  const snapshot={items,address,delivery,subtotal_pesewas:subtotal,local_delivery_pesewas:local,estimated_total_pesewas:total,local_delivery_pending:review,blockers,payment_enabled:false};
  const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(snapshot)))),x=>x.toString(16).padStart(2,'0')).join('');
