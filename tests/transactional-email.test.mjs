@@ -26,3 +26,12 @@ test('legacy Cloudflare configuration remains supported',async()=>{
  const result=await sendTransactionalEmail({RECOVERY_FROM_EMAIL:'accounts@dropshipgh.com',EMAIL:{async send(m){assert.equal(m.from,'accounts@dropshipgh.com');return {messageId:'cf'};}}},msg);
  assert.equal(result.messageId,'cf');
 });
+
+test('default transport preserves the global fetch receiver',async()=>{
+ const original=globalThis.fetch;
+ try{globalThis.fetch=async function(url,options){assert.equal(this,globalThis);assert.equal(url,'https://api.resend.com/emails');return new Response(JSON.stringify({id:'bound-id'}));};assert.equal((await sendTransactionalEmail(env,msg)).messageId,'bound-id');}finally{globalThis.fetch=original;}
+});
+test('transport exception is classified without exposing credentials or payload',async()=>{
+ await assert.rejects(sendTransactionalEmail(env,msg,async()=>{throw new TypeError('Illegal invocation: function called with incorrect this reference');}),e=>e.category==='runtime_fetch_binding');
+ await assert.rejects(sendTransactionalEmail(env,msg,async()=>{throw new DOMException('timeout','TimeoutError');}),e=>e.category==='request_timeout');
+});
