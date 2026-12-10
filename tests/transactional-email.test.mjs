@@ -35,3 +35,10 @@ test('transport exception is classified without exposing credentials or payload'
  await assert.rejects(sendTransactionalEmail(env,msg,async()=>{throw new TypeError('Illegal invocation: function called with incorrect this reference');}),e=>e.category==='runtime_fetch_binding');
  await assert.rejects(sendTransactionalEmail(env,msg,async()=>{throw new DOMException('timeout','TimeoutError');}),e=>e.category==='request_timeout');
 });
+
+test('Resend redirects are inspected but never followed',async()=>{
+ let calls=0;await assert.rejects(sendTransactionalEmail(env,msg,async(url,options)=>{calls++;assert.equal(options.redirect,'manual');return new Response(null,{status:307,headers:{Location:'https://example.com/private?token=secret'}});}),e=>e.category==='provider_redirect'&&e.status===307&&e.redirectTarget==='cross_origin_https');assert.equal(calls,1);
+});
+test('same origin redirects also fail closed pending confirmation',async()=>{
+ await assert.rejects(sendTransactionalEmail(env,msg,async()=>new Response(null,{status:308,headers:{Location:'/emails/'}})),e=>e.status===308&&e.redirectTarget==='same_origin');
+});
