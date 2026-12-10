@@ -11,13 +11,13 @@ export function emailStatus(env:EmailConfig){
 export class EmailDeliveryError extends Error {
  constructor(public readonly category:string,public readonly status:number=0){super('Email delivery failed');this.name='EmailDeliveryError';}
 }
-export async function sendTransactionalEmail(env:EmailConfig,message:Omit<EmailMessage,'from'>,transport:typeof fetch=fetch):Promise<{messageId:string}>{
+export async function sendTransactionalEmail(env:EmailConfig,message:Omit<EmailMessage,'from'>,transport:typeof fetch=(input,init)=>globalThis.fetch(input,init)):Promise<{messageId:string}>{
  const status=emailStatus(env);
  if(!status.configured)throw new EmailDeliveryError('not_configured');
  if(status.provider==='cloudflare')return env.EMAIL!.send({...message,from:env.RECOVERY_FROM_EMAIL!});
  let response:Response;
  try{response=await transport('https://api.resend.com/emails',{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+env.RESEND_API_KEY!.trim(),'Content-Type':'application/json'},body:JSON.stringify({from:env.EMAIL_FROM!.trim(),to:[message.to],subject:message.subject,text:message.text})});}
- catch{throw new EmailDeliveryError('network_or_timeout');}
+ catch(error){const name=error instanceof Error?error.name:'';const message=error instanceof Error?error.message:'';const category=/illegal invocation|incorrect this reference/i.test(message)?'runtime_fetch_binding':name==='TimeoutError'||name==='AbortError'?'request_timeout':/redirect/i.test(message)?'unexpected_redirect':name==='TypeError'?'network_type_error':'network_or_runtime_error';throw new EmailDeliveryError(category);}
  if(!response.ok){const category=response.status===401?'invalid_api_key':response.status===403?'permission_or_sender_domain':response.status===429?'provider_rate_limit':response.status===422||response.status===400?'provider_validation':response.status>=500?'provider_unavailable':'provider_rejected';throw new EmailDeliveryError(category,response.status);}
  let result:unknown;try{result=await response.json();}catch{throw new EmailDeliveryError('invalid_provider_response',response.status);}
  const id=result&&typeof result==='object'&&'id' in result?result.id:null;
