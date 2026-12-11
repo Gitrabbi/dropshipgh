@@ -4,10 +4,11 @@ export interface PaymentConfig {PAYSTACK_ENABLED?:string;PAYSTACK_SECRET_KEY?:st
 const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const now=()=>Math.floor(Date.now()/1000);
 const valid=(v:unknown):v is string=>typeof v==='string'&&/^[a-zA-Z0-9-]{1,100}$/.test(v);
-const configured=(c:PaymentConfig)=>c.PAYSTACK_ENABLED==='true'&&/^sk_test_[A-Za-z0-9]+$/.test(c.PAYSTACK_SECRET_KEY||'');
+export const testPaymentsEnabled=(c:PaymentConfig)=>c.PAYSTACK_ENABLED==='true'&&/^sk_test_[A-Za-z0-9]+$/.test(c.PAYSTACK_SECRET_KEY||'');
 type Tx={reference:string;quote_id:string;amount_pesewas:number;status:string;authorization_url:string|null;provider_id:string|null;customer_id:string;expires_at:number};
 async function provider(c:PaymentConfig,path:string,payload?:unknown){
- const r=await fetch('https://api.paystack.co'+path,{method:payload?'POST':'GET',headers:{Authorization:'Bearer '+c.PAYSTACK_SECRET_KEY,'Content-Type':'application/json'},...(payload?{body:JSON.stringify(payload)}:{}),redirect:'error',signal:AbortSignal.timeout(20000)});
+ const r=await fetch('https://api.paystack.co'+path,{method:payload?'POST':'GET',headers:{Authorization:'Bearer '+c.PAYSTACK_SECRET_KEY,'Content-Type':'application/json'},...(payload?{body:JSON.stringify(payload)}:{}),redirect:'manual',signal:AbortSignal.timeout(20000)});
+ if(r.status>=300&&r.status<400)throw Error('Paystack redirect refused');
  const d=await r.json() as {status?:boolean;data?:any};if(!r.ok||d.status!==true||!d.data)throw Error('Paystack request could not be confirmed');return d.data;
 }
 const txQuery='SELECT t.*,q.customer_id,q.expires_at FROM payment_transactions t JOIN payment_quotes q ON q.id=t.quote_id';
@@ -23,7 +24,7 @@ async function reconcile(db:AuthDB,c:PaymentConfig,tx:Tx){
 export async function paymentAdmin(req:Request,db:AuthDB,c:PaymentConfig,actor:string){
  if(req.method==='GET'){
  const rows=await db.prepare("SELECT p.id,p.customer_id,p.estimated_total_pesewas,p.expires_at,p.status,p.snapshot_json,q.id AS quote_id,q.amount_pesewas,q.review_note,t.reference,t.status AS payment_status FROM checkout_preparations p LEFT JOIN payment_quotes q ON q.checkout_id=p.id LEFT JOIN payment_transactions t ON t.quote_id=q.id ORDER BY p.created_at DESC,p.id LIMIT 50").all();
- return json({data:rows.results,enabled:configured(c),mode:'test'});
+ return json({data:rows.results,enabled:testPaymentsEnabled(c),mode:'test'});
  }
  if(req.method!=='POST')return json({error:'Method not allowed'},405);
  if(req.headers.get('Origin')!==new URL(req.url).origin)return json({error:'Origin not allowed'},403);
@@ -33,7 +34,7 @@ export async function paymentAdmin(req:Request,db:AuthDB,c:PaymentConfig,actor:s
  const snapshot=JSON.parse(draft.snapshot_json);if(!Array.isArray(snapshot.items)||!snapshot.items.length||snapshot.items.some((x:any)=>x.unit_pesewas===null||!valid(x.offerId)))return json({error:'Unavailable products require a new checkout draft'},409);
  // Explicit merchant review is still required for unknown CJ stock and embedded charges.
  for(const item of snapshot.items){
- const offer=await db.prepare('SELECT o.price_pesewas,o.stock_status,o.stock_quantity'+joins+' WHERE '+eligible+' AND o.id=? AND p.slug=?').bind(item.offerId,item.slug).first<{price_pesewas:number;stock_status:string;stock_quantity:number|null}>();
+ const offer=await db.prepare('SELECT o.price_pesewas,o.stock_status,o.stock_quantity,o.source_region'+joins+' WHERE '+eligible+' AND o.id=? AND p.slug=?').bind(item.offerId,item.slug).first<{price_pesewas:number;stock_status:string;stock_quantity:number|null}>();
  if(!offer||offer.price_pesewas!==item.unit_pesewas||offer.stock_status==='out_of_stock'||(offer.stock_quantity!==null&&offer.stock_quantity<item.quantity))return json({error:'Offer changed; customer must prepare a new draft'},409);
  }
  const id=crypto.randomUUID();
@@ -42,11 +43,11 @@ export async function paymentAdmin(req:Request,db:AuthDB,c:PaymentConfig,actor:s
 }
 export async function paymentCustomer(req:Request,db:AuthDB,c:PaymentConfig,user:{id:string;email:string}){
  if(req.method==='GET'){
- const rows=await db.prepare("SELECT q.id,q.checkout_id,q.amount_pesewas,q.review_note,q.expires_at,p.status AS draft_status,t.reference,t.status AS payment_status FROM payment_quotes q JOIN checkout_preparations p ON p.id=q.checkout_id LEFT JOIN payment_transactions t ON t.quote_id=q.id WHERE q.customer_id=? ORDER BY q.created_at DESC LIMIT 25").bind(user.id).all();return json({data:rows.results,enabled:configured(c),mode:'test'});
+ const rows=await db.prepare("SELECT q.id,q.checkout_id,q.amount_pesewas,q.review_note,q.expires_at,p.status AS draft_status,t.reference,t.status AS payment_status,(SELECT id FROM test_orders WHERE payment_reference=t.reference) AS order_id FROM payment_quotes q JOIN checkout_preparations p ON p.id=q.checkout_id LEFT JOIN payment_transactions t ON t.quote_id=q.id WHERE q.customer_id=? ORDER BY q.created_at DESC LIMIT 25").bind(user.id).all();return json({data:rows.results,enabled:testPaymentsEnabled(c),mode:'test'});
  }
  if(req.method!=='POST')return json({error:'Method not allowed'},405);
  if(req.headers.get('Origin')!==new URL(req.url).origin)return json({error:'Origin not allowed'},403);
- if(!configured(c))return json({error:'Test payments not enabled'},503);
+ if(!testPaymentsEnabled(c))return json({error:'Test payments not enabled'},503);
  if(!await rate(db,'paystack:'+user.id,15))return json({error:'Too many payment requests'},429);
  const d=await body(req,4096);if(!d)return json({error:'Invalid request'},400);
  if(d.action==='verify'&&valid(d.reference)){
@@ -54,10 +55,12 @@ export async function paymentCustomer(req:Request,db:AuthDB,c:PaymentConfig,user
  try{return json({status:await reconcile(db,c,tx)});}catch{return json({error:'Verification unavailable; retry later'},502);}
  }
  if(d.action!=='initialize'||!valid(d.quote_id)||d.confirm!==true)return json({error:'Confirm the approved test payment amount'},400);
- const quote=await db.prepare("SELECT q.id,q.amount_pesewas,p.snapshot_json FROM payment_quotes q JOIN checkout_preparations p ON p.id=q.checkout_id WHERE q.id=? AND q.customer_id=? AND q.expires_at>? AND p.status='draft'").bind(d.quote_id,user.id,now()).first<{id:string;amount_pesewas:number;snapshot_json:string}>();
+ const quote=await db.prepare("SELECT q.id,q.amount_pesewas,p.snapshot_json,EXISTS(SELECT 1 FROM standard_checkout_quotes s WHERE s.quote_id=q.id) AS standard FROM payment_quotes q JOIN checkout_preparations p ON p.id=q.checkout_id WHERE q.id=? AND q.customer_id=? AND q.expires_at>? AND p.status='draft'").bind(d.quote_id,user.id,now()).first<{id:string;amount_pesewas:number;snapshot_json:string;standard:number}>();
  if(!quote||d.amount_pesewas!==quote.amount_pesewas)return json({error:'Quote changed or expired'},409);
  const snap=JSON.parse(quote.snapshot_json);
- for(const item of snap.items){const o=await db.prepare('SELECT o.price_pesewas,o.stock_status,o.stock_quantity'+joins+' WHERE '+eligible+' AND o.id=? AND p.slug=?').bind(item.offerId,item.slug).first<{price_pesewas:number;stock_status:string;stock_quantity:number|null}>();if(!o||o.price_pesewas!==item.unit_pesewas||o.stock_status==='out_of_stock'||(o.stock_quantity!==null&&o.stock_quantity<item.quantity))return json({error:'Catalogue changed; request a new quote'},409);}
+ if(quote.standard){const a=await db.prepare('SELECT revision FROM customer_addresses WHERE id=? AND user_id=?').bind(snap.address.id,user.id).first<{revision:number}>();const d=await db.prepare('SELECT revision,fee_pesewas FROM gh_delivery_options WHERE id=? AND active=1').bind(snap.delivery.id).first<{revision:number;fee_pesewas:number}>();if(!a||a.revision!==snap.address.revision||!d||d.revision!==snap.delivery.revision||d.fee_pesewas!==snap.delivery.fee_pesewas)return json({error:'Address or delivery changed; start a new checkout'},409);}
+
+ for(const item of snap.items){const o=await db.prepare('SELECT o.price_pesewas,o.stock_status,o.stock_quantity'+joins+' WHERE '+eligible+' AND o.id=? AND p.slug=?').bind(item.offerId,item.slug).first<{price_pesewas:number;stock_status:string;stock_quantity:number|null;source_region:string}>();if(!o||o.price_pesewas!==item.unit_pesewas||o.stock_status==='out_of_stock'||(quote.standard&&(o.source_region!=='local'||o.stock_status!=='in_stock'||o.stock_quantity===null))||(o.stock_quantity!==null&&o.stock_quantity<item.quantity))return json({error:'Catalogue changed; request a new quote'},409);}
  const ref='dsgh-'+crypto.randomUUID();
  const inserted=await db.prepare("INSERT INTO payment_transactions(reference,quote_id,amount_pesewas,mode,status) SELECT ?,q.id,q.amount_pesewas,'test','initializing' FROM payment_quotes q JOIN checkout_preparations p ON p.id=q.checkout_id WHERE q.id=? AND q.expires_at>? AND p.status='draft' ON CONFLICT(quote_id) DO NOTHING RETURNING reference").bind(ref,quote.id,now()).first();
  if(!inserted){const old=await db.prepare('SELECT reference,status,authorization_url FROM payment_transactions WHERE quote_id=?').bind(quote.id).first<{reference:string;status:string;authorization_url:string|null}>();return old?.status==='pending'&&old.authorization_url?json(old):json({error:'Transaction already created; verify existing reference or contact support',reference:old?.reference},409);}
@@ -69,7 +72,7 @@ export async function paymentCustomer(req:Request,db:AuthDB,c:PaymentConfig,user
 }
 export async function paystackWebhook(req:Request,db:AuthDB,c:PaymentConfig){
  if(req.method!=='POST')return json({error:'Method not allowed'},405);
- if(!configured(c))return json({error:'Test payment service disabled'},503);
+ if(!testPaymentsEnabled(c))return json({error:'Test payment service disabled'},503);
  const signature=req.headers.get('x-paystack-signature')||'';
  if(!/^[a-f0-9]{128}$/i.test(signature))return json({error:'Invalid signature'},401);
  const reader=req.body?.getReader();if(!reader)return json({error:'Missing body'},400);
@@ -82,4 +85,8 @@ export async function paystackWebhook(req:Request,db:AuthDB,c:PaymentConfig){
  if(event.event!=='charge.success'||!valid(event.data?.reference))return json({ok:true});
  const tx=await db.prepare(txQuery+' WHERE t.reference=?').bind(event.data.reference).first<Tx>();if(!tx)return json({ok:true});
  try{await reconcile(db,c,tx);return json({ok:true});}catch{return json({error:'Verification temporarily unavailable'},503);}
+}
+
+export async function recordTestOrder(db:AuthDB,reference:string){
+ await db.prepare("INSERT INTO test_orders(id,payment_reference,checkout_id,customer_id,amount_pesewas,snapshot_json) SELECT ?,t.reference,p.id,q.customer_id,t.amount_pesewas,p.snapshot_json FROM payment_transactions t JOIN payment_quotes q ON q.id=t.quote_id JOIN checkout_preparations p ON p.id=q.checkout_id WHERE t.reference=? AND t.mode='test' AND t.status='paid' AND t.provider_id IS NOT NULL AND t.verified_at IS NOT NULL AND t.amount_pesewas=q.amount_pesewas AND q.customer_id=p.customer_id ON CONFLICT(payment_reference) DO NOTHING").bind('test-'+reference,reference).run();
 }
