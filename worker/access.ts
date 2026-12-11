@@ -50,7 +50,7 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  }
  if(path==='/api/account/checkout'){
  if(!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Verified customer account required'},403);
- return checkout(request,db,p.user.id);
+ return checkout(request,db,p.user.id,cjConfig);
  }
  if(['/api/account/addresses','/api/account/wishlist'].includes(path)){
  if(!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Verified customer account required'},403);
