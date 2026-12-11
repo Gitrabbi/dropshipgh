@@ -1,5 +1,5 @@
 import {body,rate,type AuthDB} from './auth';
-import {eligible,joins} from './catalogue-eligibility';
+import {eligible,joins,stockStatus,stockQuantity} from './catalogue-eligibility';
 export interface PaymentConfig {PAYSTACK_ENABLED?:string;PAYSTACK_SECRET_KEY?:string}
 const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const now=()=>Math.floor(Date.now()/1000);
@@ -34,7 +34,7 @@ export async function paymentAdmin(req:Request,db:AuthDB,c:PaymentConfig,actor:s
  const snapshot=JSON.parse(draft.snapshot_json);if(!Array.isArray(snapshot.items)||!snapshot.items.length||snapshot.items.some((x:any)=>x.unit_pesewas===null||!valid(x.offerId)))return json({error:'Unavailable products require a new checkout draft'},409);
  // Explicit merchant review is still required for unknown CJ stock and embedded charges.
  for(const item of snapshot.items){
- const offer=await db.prepare('SELECT o.price_pesewas,o.stock_status,o.stock_quantity,o.source_region'+joins+' WHERE '+eligible+' AND o.id=? AND p.slug=?').bind(item.offerId,item.slug).first<{price_pesewas:number;stock_status:string;stock_quantity:number|null}>();
+ const offer=await db.prepare('SELECT o.price_pesewas,('+stockStatus+') AS stock_status,('+stockQuantity+') AS stock_quantity,o.source_region'+joins+' WHERE '+eligible+' AND o.id=? AND p.slug=?').bind(item.offerId,item.slug).first<{price_pesewas:number;stock_status:string;stock_quantity:number|null}>();
  if(!offer||offer.price_pesewas!==item.unit_pesewas||offer.stock_status==='out_of_stock'||(offer.stock_quantity!==null&&offer.stock_quantity<item.quantity))return json({error:'Offer changed; customer must prepare a new draft'},409);
  }
  const id=crypto.randomUUID();
@@ -60,7 +60,7 @@ export async function paymentCustomer(req:Request,db:AuthDB,c:PaymentConfig,user
  const snap=JSON.parse(quote.snapshot_json);
  if(quote.standard){const a=await db.prepare('SELECT revision FROM customer_addresses WHERE id=? AND user_id=?').bind(snap.address.id,user.id).first<{revision:number}>();const d=await db.prepare('SELECT revision,fee_pesewas FROM gh_delivery_options WHERE id=? AND active=1').bind(snap.delivery.id).first<{revision:number;fee_pesewas:number}>();if(!a||a.revision!==snap.address.revision||!d||d.revision!==snap.delivery.revision||d.fee_pesewas!==snap.delivery.fee_pesewas)return json({error:'Address or delivery changed; start a new checkout'},409);}
 
- for(const item of snap.items){const o=await db.prepare('SELECT o.price_pesewas,o.stock_status,o.stock_quantity,o.source_region'+joins+' WHERE '+eligible+' AND o.id=? AND p.slug=?').bind(item.offerId,item.slug).first<{price_pesewas:number;stock_status:string;stock_quantity:number|null;source_region:string}>();if(!o||o.price_pesewas!==item.unit_pesewas||o.stock_status==='out_of_stock'||(quote.standard&&(o.source_region!=='local'||o.stock_status!=='in_stock'||o.stock_quantity===null))||(o.stock_quantity!==null&&o.stock_quantity<item.quantity))return json({error:'Catalogue changed; request a new quote'},409);}
+ for(const item of snap.items){const o=await db.prepare('SELECT o.price_pesewas,('+stockStatus+') AS stock_status,('+stockQuantity+') AS stock_quantity,o.source_region'+joins+' WHERE '+eligible+' AND o.id=? AND p.slug=?').bind(item.offerId,item.slug).first<{price_pesewas:number;stock_status:string;stock_quantity:number|null;source_region:string}>();if(!o||o.price_pesewas!==item.unit_pesewas||o.stock_status==='out_of_stock'||(quote.standard&&(o.source_region!=='local'||o.stock_status!=='in_stock'||o.stock_quantity===null))||(o.stock_quantity!==null&&o.stock_quantity<item.quantity))return json({error:'Catalogue changed; request a new quote'},409);}
  const ref='dsgh-'+crypto.randomUUID();
  const inserted=await db.prepare("INSERT INTO payment_transactions(reference,quote_id,amount_pesewas,mode,status) SELECT ?,q.id,q.amount_pesewas,'test','initializing' FROM payment_quotes q JOIN checkout_preparations p ON p.id=q.checkout_id WHERE q.id=? AND q.expires_at>? AND p.status='draft' ON CONFLICT(quote_id) DO NOTHING RETURNING reference").bind(ref,quote.id,now()).first();
  if(!inserted){const old=await db.prepare('SELECT reference,status,authorization_url FROM payment_transactions WHERE quote_id=?').bind(quote.id).first<{reference:string;status:string;authorization_url:string|null}>();return old?.status==='pending'&&old.authorization_url?json(old):json({error:'Transaction already created; verify existing reference or contact support',reference:old?.reference},409);}
