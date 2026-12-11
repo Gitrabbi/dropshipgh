@@ -4,9 +4,9 @@ const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,header
 const fields='id,label,recipient,phone,region,locality,address,digital_address,revision';
 export function normalizeAddress(d:Record<string,unknown>){
  const str=(x:unknown,max:number)=>typeof x==='string'&&x.trim().length<=max?x.trim():'';
- const label=str(d.label,60),recipient=str(d.recipient,100),phone=str(d.phone,30).replace(/[ ()-]/g,''),region=str(d.region,50),locality=str(d.locality,120),address=str(d.address,400),digital_address=str(d.digital_address,30).toUpperCase();
- if(!label||!recipient||! /^(?:0[0-9]{9}|\+233[0-9]{9})$/.test(phone)||!regions.some(r=>r===region)||!locality||!address||(d.digital_address!==''&&!/^[A-Z]{2}-\d{3,4}-\d{4}$/.test(digital_address)))return null;
- return {label,recipient,phone:phone.startsWith('0')?'+233'+phone.slice(1):phone,region,locality,address,digital_address};
+ const label=str(d.label,60),recipient=str(d.recipient,100),phone=str(d.phone,30).replace(/[\s()-]/g,''),region=str(d.region,50),locality=str(d.locality,120),address=str(d.address,400),digital_address=str(d.digital_address,30).toUpperCase();
+ if(!label||!recipient||! /^(?:0[0-9]{9}|\+?233[0-9]{9})$/.test(phone)||!regions.some(r=>r===region)||!locality||!address||(digital_address!==''&&!/^[A-Z]{2}-\d{3,4}-\d{4}$/.test(digital_address)))return null;
+ return {label,recipient,phone:phone.startsWith('0')?'+233'+phone.slice(1):phone.startsWith('233')?'+'+phone:phone,region,locality,address,digital_address};
 }
 export async function customerAccount(req:Request,db:AuthDB,path:string,user:string){
  const wish=path.endsWith('/wishlist');
