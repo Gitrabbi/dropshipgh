@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import worker from '../.test-build/worker/index.js';
 const origin='https://example.test';
-function fixture(){const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');for(const file of ['0001_foundation.sql','0002_authentication.sql','0003_admin_setup.sql','0004_password_recovery.sql','0011_product_imports.sql','0013_cj_import_metadata.sql','0014_cj_product_details.sql','0015_catalogue_pricing.sql','0016_cj_publication.sql'])db.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
+function fixture(){const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');for(const file of ['0001_foundation.sql','0002_authentication.sql','0003_admin_setup.sql','0004_password_recovery.sql','0011_product_imports.sql','0013_cj_import_metadata.sql','0014_cj_product_details.sql','0015_catalogue_pricing.sql','0016_cj_publication.sql','0024_customer_accounts.sql'])db.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
 const binding={prepare(sql){const stmt=db.prepare(sql);let args=[];const w={bind(...values){args=values;return w;},async first(){return stmt.get(...args)||null;},async all(){return {results:stmt.all(...args)};},async run(){return stmt.run(...args);},execute(){return stmt.run(...args);}};return w;},async batch(stmts){db.exec('BEGIN');try{const result=stmts.map(s=>s.execute());db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}};return {db,env:{DB:binding}};}
 function req(env,path,data,cookie='',site=origin){return worker.default.fetch(new Request(origin+'/api/auth/'+path,{method:data===undefined?'GET':'POST',headers:{Origin:site,'Content-Type':'application/json',Cookie:cookie},...(data===undefined?{}:{body:JSON.stringify(data)})}),env);}
 test('auth is disabled by default and rejects cross-origin writes',async()=>{const {db,env}=fixture();try{assert.equal((await req(env,'register',{})).status,503);assert.equal((await req(env,'logout',{},'','https://other.test')).status,403);assert.deepEqual(await (await req(env,'me')).json(),{user:null,registration_enabled:false,login_enabled:false});}finally{db.close();}});
@@ -512,3 +512,14 @@ test('CJ enrichment preserves variant identity and maps only supported variants 
  assert.equal((await call(pub,'POST',{action:'unpublish'})).status,200);
  assert.equal((await call(publicPath)).status,404);
 }finally{db.close();}});
+
+test('verified customer saves, reloads and edits a private shipping address',async()=>{const {db,env}=fixture();env.AUTH_ENABLED='true';env.REGISTRATION_ENABLED='true';try{
+ const registration=await req(env,'register',{name:'Address Test',email:'address@example.test',password:'A test password 123'});assert.equal(registration.status,201);const cookie=registration.headers.get('set-cookie').split(';')[0];
+ const call=(data)=>worker.default.fetch(new Request(origin+'/api/account/addresses',{method:data===undefined?'GET':'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},...(data===undefined?{}:{body:JSON.stringify(data)})}),env);
+ assert.equal((await call()).status,403);db.exec('UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP');
+ const data={action:'save',id:null,revision:null,label:'Home',recipient:'Address Test',phone:'233 24 123 4567',region:'Greater Accra',locality:'Tema',address:'Community 25',digital_address:' '};
+ const saved=await call(data);assert.equal(saved.status,200);const {id}=await saved.json();assert.ok(id);
+ const list=await (await call()).json();assert.equal(list.data.length,1);assert.equal(list.data[0].id,id);assert.equal(list.data[0].phone,'+233241234567');assert.equal(list.data[0].digital_address,'');
+ const updated=await call({...data,id,revision:list.data[0].revision,label:'Work'});assert.equal(updated.status,200);assert.equal((await (await call()).json()).data[0].label,'Work');
+ assert.equal((await call({...data,id,revision:1})).status,409);
+ }finally{db.close();}});
