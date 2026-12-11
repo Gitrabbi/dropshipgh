@@ -1,4 +1,6 @@
 import {body,rate,type AuthDB} from './auth';
+import {cjSync} from './cj-sync';
+import type {CJConfig} from './cj-connection';
 import {testPaymentsEnabled,type PaymentConfig} from './paystack';
 import {eligible,joins,stockStatus,stockQuantity} from './catalogue-eligibility';
 const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
@@ -13,7 +15,7 @@ export function normalizeCart(raw:unknown):Line[]|null{
  for(const v of raw){if(!v||!valid(v.slug)||!valid(v.offerId)||!Number.isInteger(v.quantity)||v.quantity<1||v.quantity>99||seen.has(v.offerId))return null;seen.add(v.offerId);lines.push({slug:v.slug,offerId:v.offerId,quantity:v.quantity});}
  return lines;
 }
-export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentConfig={}){
+export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentConfig&CJConfig={}){
  if(req.method==='GET'){
  const rows=await db.prepare('SELECT id,status,estimated_total_pesewas,created_at,expires_at FROM checkout_preparations WHERE customer_id=? ORDER BY created_at DESC,id LIMIT 25').bind(user).all();
  return json({data:rows.results,payment_enabled:false});
@@ -32,8 +34,17 @@ export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentC
  const pendingDelivery=d.delivery_id==='request-review';
  const delivery=pendingDelivery&&address?{id:'request-review',name:'Delivery quotation required',region:address.region,locality:address.locality,method:'delivery',fee_pesewas:0,min_days:0,max_days:0,pickup_address:'',revision:0}:await db.prepare('SELECT id,name,region,locality,method,fee_pesewas,min_days,max_days,pickup_address,revision FROM gh_delivery_options WHERE id=? AND active=1').bind(d.delivery_id).first<Delivery>();
  if(!address||!delivery||address.region!==delivery.region||(delivery.method==='delivery'&&address.locality.trim().toLowerCase()!==delivery.locality.trim().toLowerCase()))return json({error:'Select an active service matching your saved address region and locality'},409);
+ // Refresh at most two stale imported products per preview, using the existing paced supplier transport.
+ if(d.action==='preview'&&config.CJ_ENABLED==='true'){
+ const candidates=await db.prepare("SELECT DISTINCT i.id,d.revision FROM cj_published_offers po JOIN product_imports i ON i.id=po.import_id JOIN cj_import_details d ON d.import_id=i.id LEFT JOIN cj_supplier_sync ss ON ss.import_id=i.id"+joins+"WHERE o.id=po.offer_id AND "+eligible+" AND o.id IN ("+lines.map(()=>'?').join(',')+") AND (ss.import_id IS NULL OR ss.snapshot_revision<>d.revision OR ss.checked_at<datetime('now','-6 hours')) LIMIT 2").bind(...lines.map(l=>l.offerId)).all<{id:string;revision:number}>();
+ for(const candidate of candidates.results){
+ if(!await rate(db,'cj:checkout:global',20)||!await rate(db,'cj:checkout:import:'+candidate.id,1))break;
+ const path='/api/admin/product-imports/'+candidate.id+'/supplier-sync';
+ try{const response=await cjSync(new Request('https://dropshipgh.com'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:candidate.revision})}),db,config,path,user,true);if(!response.ok)break;}catch{break;}
+ }
+ }
  const rows=await db.prepare("SELECT p.slug,p.name,v.label,o.id AS offer_id,o.price_pesewas,("+stockStatus+") AS stock_status,("+stockQuantity+") AS stock_quantity,o.source_region,(SELECT json_extract(e.inputs_json,'$.local_delivery') FROM cj_published_offers po JOIN cj_variant_pricing e ON e.import_id=po.import_id AND e.external_variant_id=po.external_variant_id WHERE po.offer_id=o.id) AS local_allowance"+joins+"WHERE "+eligible+" AND o.id IN ("+lines.map(()=>'?').join(',')+")").bind(...lines.map(l=>l.offerId)).all<Offer>();
- const items=lines.map(l=>{const o=rows.results.find(x=>x.offer_id===l.offerId&&x.slug===l.slug);return { ...l,name:o?.name||l.slug,label:o?.label||'',unit_pesewas:o?.price_pesewas??null,line_pesewas:o?o.price_pesewas*l.quantity:null,stock:o?.stock_status||'unavailable',stock_quantity:o?.stock_quantity??null,source_region:o?.source_region||'',local_allowance:o?.local_allowance??null,blocker:!o?'Offer no longer eligible':o.stock_status!=='in_stock'?'Supplier availability not confirmed':o.stock_quantity!==null&&o.stock_quantity<l.quantity?'Requested quantity exceeds reported stock':null};});
+ const items=lines.map(l=>{const o=rows.results.find(x=>x.offer_id===l.offerId&&x.slug===l.slug);return { ...l,name:o?.name||l.slug,label:o?.label||'',unit_pesewas:o?.price_pesewas??null,line_pesewas:o?o.price_pesewas*l.quantity:null,stock:o?.stock_status||'unavailable',stock_quantity:o?.stock_quantity??null,source_region:o?.source_region||'',local_allowance:o?.local_allowance??null,blocker:!o?'Offer no longer eligible':o.stock_status==='out_of_stock'?'Supplier reports no stock':o.stock_status!=='in_stock'?'Supplier availability not confirmed':o.stock_quantity!==null&&o.stock_quantity<l.quantity?'Requested quantity exceeds reported stock':null};});
  const subtotal=items.reduce((n,x)=>n+(x.line_pesewas??0),0);
  // International freight and other allowances already embedded in catalogue prices are never added again.
  // Unknown local allowance (manual offers) or nonzero embedded allowance needs human review.
