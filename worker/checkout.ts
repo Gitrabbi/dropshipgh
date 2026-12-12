@@ -57,6 +57,7 @@ export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentC
  const blockers=items.filter(x=>x.blocker).map(x=>x.name+': '+x.blocker);
  if(pendingDelivery)blockers.push('No delivery price or date confirmed. Administrator must arrange delivery and review the final quotation.');
  if(review)blockers.push('Review international freight, taxes and any embedded local delivery allowance before payment; local charge is not added yet.');
+ if(blockers.length)return json({error:'Cart contains unavailable items. Remove them or request sourcing separately.',blockers},409);
  const standard= !review&&!blockers.length&&items.every(x=>x.stock==='in_stock'&&x.stock_quantity!==null&&x.stock_quantity>=x.quantity)&&total>0&&total<=100000000000;
  const snapshot={items,address,delivery,checkout_path:standard?'standard':'quotation',subtotal_pesewas:subtotal,local_delivery_pesewas:local,estimated_total_pesewas:total,local_delivery_pending:review,blockers,payment_enabled:standard&&testPaymentsEnabled(config)};
  const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(snapshot)))),x=>x.toString(16).padStart(2,'0')).join('');
