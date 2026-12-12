@@ -1,3 +1,4 @@
+import {vendorInventory} from './vendor-inventory';
 import {vendorCatalogue} from './vendor-catalogue';
 import {vendorListings} from './vendor-listings';
 import {sellerCentre} from './seller-centre';
@@ -48,6 +49,10 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  const admin=path.startsWith('/api/admin/');
  if(admin?!permitted(p,'admin:catalogue:write'):!p.user.email_verified_at)return json({error:'Forbidden'},403);
  return vendorListings(request,db,p.user.id,admin);
+ }
+ if(path==='/api/account/vendor-inventory'){
+ if(!p.user.email_verified_at)return json({error:'Verified account required'},403);
+ return vendorInventory(request,db,p.user.id);
  }
  if(path==='/api/account/seller-centre'){
  if(!p.user.email_verified_at)return json({error:'Verified account required'},403);
