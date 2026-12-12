@@ -6,7 +6,7 @@ test('test holds prevent concurrent overbooking and seller records remain test o
  const db=new DatabaseSync(':memory:');
  try{
  db.exec('PRAGMA foreign_keys=ON');
- for(const f of ['0001_foundation.sql','0002_authentication.sql','0025_checkout_preparations.sql','0026_paystack_payments.sql','0027_test_orders.sql','0028_vendor_foundation.sql','0030_vendor_listings.sql','0031_vendor_catalogue_bridge.sql','0032_test_seller_orders.sql','0033_test_vendor_fulfilment.sql','0034_test_vendor_earnings.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
+ for(const f of ['0001_foundation.sql','0002_authentication.sql','0025_checkout_preparations.sql','0026_paystack_payments.sql','0027_test_orders.sql','0028_vendor_foundation.sql','0030_vendor_listings.sql','0031_vendor_catalogue_bridge.sql','0032_test_seller_orders.sql','0033_test_vendor_fulfilment.sql','0034_test_vendor_earnings.sql','0035_test_settlements.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
  for(const id of ['seller','admin','buyer']){
  db.prepare("INSERT INTO user_profiles(id,auth_subject,status) VALUES (?,?,'active')").run(id,id);
  db.prepare("INSERT INTO auth_credentials(user_id,email,password_hash,salt,iterations,email_verified_at) VALUES (?,?,'hash','salt',100000,CURRENT_TIMESTAMP)").run(id,id+'@example.test');
@@ -44,6 +44,11 @@ test('test holds prevent concurrent overbooking and seller records remain test o
  for(const [rev,state] of [[2,'processing'],[3,'ready_for_dispatch'],[4,'shipped'],[5,'delivered']])event.run('e'+rev,'seller',rev,state,'');
  assert.equal(db.prepare('SELECT fulfilment_state FROM marketplace_test_fulfilment_current').get().fulfilment_state,'delivered');
  assert.equal(db.prepare('SELECT settlement_state FROM marketplace_test_earnings_status').get().settlement_state,'hold');
+ assert.throws(()=>db.exec("INSERT INTO marketplace_test_settlements(id,test_order_id,supplier_id,source_region,amount_pesewas,requested_by) VALUES ('settlement','order','s','local',360,'seller')"));
+ // Use a temporary clock-independent fixture: a second policy with zero hold
+ // is tested separately from the immutable original seven-day earnings.
+ assert.equal(db.prepare('SELECT reconciliation_state FROM marketplace_test_settlement_reconciliation').get().reconciliation_state,'hold');
+ assert.equal(db.prepare('SELECT count(*) AS n FROM marketplace_test_settlements').get().n,0);
  assert.throws(()=>event.run('late','seller',6,'cancelled','reason'));
  assert.throws(()=>db.exec("DELETE FROM marketplace_test_fulfilment_events WHERE id='e1'"));
  assert.equal(db.prepare("SELECT count(*) AS n FROM audit_events WHERE entity_type='marketplace_test_fulfilment_events'").get().n,5);
