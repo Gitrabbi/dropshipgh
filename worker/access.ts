@@ -1,3 +1,4 @@
+import {vendorApplications} from './vendor-applications';
 import {emailStatus,type EmailConfig} from './transactional-email';
 import {paymentAdmin,paymentCustomer,type PaymentConfig} from './paystack';
 import {checkout} from './checkout';
@@ -36,6 +37,11 @@ const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,
 export async function protectedApi(request:Request,db:AuthDB,path:string,enabled:boolean,sourcingEnabled=false,photosEnabled=false,cjConfig:CJConfig&PaymentConfig&EmailConfig={}){
  if(!enabled)return json({error:'Account access is not yet enabled'},503);
  const p=await principal(request,db);if(!p)return json({error:'Authentication required'},401);
+ if(path==='/api/account/vendor-application'||path==='/api/admin/vendor-applications'){
+ const admin=path.startsWith('/api/admin/');
+ if(admin?!permitted(p,'admin:supplier:write'):(!p.user.email_verified_at||!p.roles.includes('customer')))return json({error:'Forbidden'},403);
+ return vendorApplications(request,db,path,p.user.id,admin);
+ }
  if(path==='/api/admin/email-status'&&request.method==='GET'){
  if(!permitted(p,'admin:overview'))return json({error:'Forbidden'},403);
  return json({...emailStatus(cjConfig),note:'Configuration check only; delivery requires a real verification request.'});
