@@ -8,7 +8,7 @@ export async function vendorListings(req:Request,db:AuthDB,actor:string,admin:bo
  if(!admin&&(!vendor||!await db.prepare('SELECT 1 WHERE '+gate).bind(vendor,actor).first()))return json({error:'Store access unavailable'},404);
  if(req.method==='GET'){
  if(!/^\d{1,5}$/.test(offset))return json({error:'Invalid offset'},400);
- const rows=await db.prepare('SELECT l.*,v.store_name,c.name AS category_name FROM marketplace_vendor_listings l JOIN marketplace_vendors v ON v.id=l.vendor_id JOIN categories c ON c.id=l.category_id '+(admin?'':'WHERE l.vendor_id=? AND '+gate)+' ORDER BY l.updated_at DESC,l.id LIMIT 26 OFFSET ?').bind(...(admin?[Number(offset)]:[vendor,vendor,actor,Number(offset)])).all();
+ const rows=await db.prepare('SELECT l.*,v.store_name,c.name AS category_name,(SELECT offer_id FROM marketplace_listing_links WHERE listing_id=l.id) AS linked_offer_id FROM marketplace_vendor_listings l JOIN marketplace_vendors v ON v.id=l.vendor_id JOIN categories c ON c.id=l.category_id '+(admin?'':'WHERE l.vendor_id=? AND '+gate)+' ORDER BY l.updated_at DESC,l.id LIMIT 26 OFFSET ?').bind(...(admin?[Number(offset)]:[vendor,vendor,actor,Number(offset)])).all();
  const categories=admin?[]:(await db.prepare("SELECT id,name FROM categories WHERE active=1 ORDER BY name LIMIT 500").all()).results;
  return json({data:rows.results.slice(0,25),has_more:rows.results.length>25,categories});
  }

@@ -1,3 +1,4 @@
+import {vendorCatalogue} from './vendor-catalogue';
 import {vendorListings} from './vendor-listings';
 import {sellerCentre} from './seller-centre';
 import {vendorApplications} from './vendor-applications';
@@ -39,6 +40,10 @@ const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,
 export async function protectedApi(request:Request,db:AuthDB,path:string,enabled:boolean,sourcingEnabled=false,photosEnabled=false,cjConfig:CJConfig&PaymentConfig&EmailConfig={}){
  if(!enabled)return json({error:'Account access is not yet enabled'},503);
  const p=await principal(request,db);if(!p)return json({error:'Authentication required'},401);
+ if(path==='/api/admin/vendor-catalogue'){
+ if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
+ return vendorCatalogue(request,db,p.user.id);
+ }
  if(path==='/api/account/vendor-listings'||path==='/api/admin/vendor-listings'){
  const admin=path.startsWith('/api/admin/');
  if(admin?!permitted(p,'admin:catalogue:write'):!p.user.email_verified_at)return json({error:'Forbidden'},403);
