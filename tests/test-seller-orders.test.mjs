@@ -6,7 +6,7 @@ test('test holds prevent concurrent overbooking and seller records remain test o
  const db=new DatabaseSync(':memory:');
  try{
  db.exec('PRAGMA foreign_keys=ON');
- for(const f of ['0001_foundation.sql','0002_authentication.sql','0025_checkout_preparations.sql','0026_paystack_payments.sql','0027_test_orders.sql','0028_vendor_foundation.sql','0030_vendor_listings.sql','0031_vendor_catalogue_bridge.sql','0032_test_seller_orders.sql','0033_test_vendor_fulfilment.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
+ for(const f of ['0001_foundation.sql','0002_authentication.sql','0025_checkout_preparations.sql','0026_paystack_payments.sql','0027_test_orders.sql','0028_vendor_foundation.sql','0030_vendor_listings.sql','0031_vendor_catalogue_bridge.sql','0032_test_seller_orders.sql','0033_test_vendor_fulfilment.sql','0034_test_vendor_earnings.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
  for(const id of ['seller','admin','buyer']){
  db.prepare("INSERT INTO user_profiles(id,auth_subject,status) VALUES (?,?,'active')").run(id,id);
  db.prepare("INSERT INTO auth_credentials(user_id,email,password_hash,salt,iterations,email_verified_at) VALUES (?,?,'hash','salt',100000,CURRENT_TIMESTAMP)").run(id,id+'@example.test');
@@ -24,6 +24,15 @@ test('test holds prevent concurrent overbooking and seller records remain test o
  db.exec("UPDATE payment_transactions SET status='paid',provider_id='2',verified_at=CURRENT_TIMESTAMP WHERE reference='t2'");
  db.prepare("INSERT INTO test_orders(id,payment_reference,checkout_id,customer_id,amount_pesewas,snapshot_json) VALUES ('order','t2','c2','buyer',400,?)").run(snap);
  assert.equal(db.prepare('SELECT count(*) AS n FROM marketplace_test_seller_orders').get().n,1);
+ const earnings=db.prepare('SELECT * FROM marketplace_test_earnings_status').get();
+ assert.equal(earnings.gross_pesewas,400);
+ assert.equal(earnings.commission_pesewas,40);
+ assert.equal(earnings.net_pesewas,360);
+ assert.equal(earnings.settlement_state,'pending');
+ assert.throws(()=>db.exec("INSERT INTO marketplace_test_commission_policy(revision,rate_bps,hold_days,actor_id) VALUES (2,2000,0,'seller')"));
+ db.exec("INSERT INTO marketplace_test_commission_policy(revision,rate_bps,hold_days,actor_id) VALUES (2,2000,0,'admin')");
+ assert.equal(db.prepare('SELECT rate_bps FROM marketplace_test_earnings_status').get().rate_bps,1000);
+ assert.throws(()=>db.exec('UPDATE marketplace_test_earnings SET commission_pesewas=0,net_pesewas=400'));
  assert.equal(db.prepare("SELECT stock_quantity FROM supplier_offers WHERE id='o'").get().stock_quantity,5);
  assert.equal(db.prepare('SELECT count(*) AS n FROM marketplace_active_test_holds').get().n,0);
  const event=db.prepare("INSERT INTO marketplace_test_fulfilment_events(id,test_order_id,supplier_id,source_region,actor_id,revision,state,note) VALUES (?,'order','s','local',?,?,?,?)");
@@ -34,6 +43,7 @@ test('test holds prevent concurrent overbooking and seller records remain test o
  assert.throws(()=>event.run('stale','seller',1,'processing',''));
  for(const [rev,state] of [[2,'processing'],[3,'ready_for_dispatch'],[4,'shipped'],[5,'delivered']])event.run('e'+rev,'seller',rev,state,'');
  assert.equal(db.prepare('SELECT fulfilment_state FROM marketplace_test_fulfilment_current').get().fulfilment_state,'delivered');
+ assert.equal(db.prepare('SELECT settlement_state FROM marketplace_test_earnings_status').get().settlement_state,'hold');
  assert.throws(()=>event.run('late','seller',6,'cancelled','reason'));
  assert.throws(()=>db.exec("DELETE FROM marketplace_test_fulfilment_events WHERE id='e1'"));
  assert.equal(db.prepare("SELECT count(*) AS n FROM audit_events WHERE entity_type='marketplace_test_fulfilment_events'").get().n,5);
