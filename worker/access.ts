@@ -1,3 +1,4 @@
+import {testFulfilment} from './test-fulfilment';
 import {vendorInventory} from './vendor-inventory';
 import {vendorCatalogue} from './vendor-catalogue';
 import {vendorListings} from './vendor-listings';
@@ -56,11 +57,7 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  }
  if(path==='/api/account/seller-test-orders'){
  if(!p.user.email_verified_at)return json({error:'Verified account required'},403);
- if(request.method!=='GET')return json({error:'Method not allowed'},405);
- const vendor=new URL(request.url).searchParams.get('vendor_id')||'';
- if(!await db.prepare('SELECT 1 FROM marketplace_vendor_eligible_members WHERE vendor_id=? AND user_id=?').bind(vendor,p.user.id).first())return json({error:'Store access unavailable'},404);
- const rows=await db.prepare('SELECT o.test_order_id,o.source_region,o.subtotal_pesewas,o.items_json,o.status,o.created_at FROM marketplace_test_seller_orders o JOIN marketplace_vendor_eligible_members e ON e.supplier_id=o.supplier_id WHERE e.vendor_id=? AND e.user_id=? ORDER BY o.created_at DESC,o.test_order_id LIMIT 100').bind(vendor,p.user.id).all();
- return json({data:rows.results,mode:'test'});
+ return testFulfilment(request,db,p.user.id);
  }
  if(path==='/api/account/seller-centre'){
  if(!p.user.email_verified_at)return json({error:'Verified account required'},403);
