@@ -1,3 +1,4 @@
+import {groupSellerLines} from './seller-groups';
 import {body,rate,type AuthDB} from './auth';
 import {cjSync} from './cj-sync';
 import type {CJConfig} from './cj-connection';
@@ -5,7 +6,7 @@ import {testPaymentsEnabled,type PaymentConfig} from './paystack';
 import {eligible,joins,stockStatus,stockQuantity} from './catalogue-eligibility';
 const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 type Line={slug:string;offerId:string;quantity:number};
-type Offer={slug:string;offer_id:string;name:string;label:string;price_pesewas:number;stock_status:string;stock_quantity:number|null;source_region:string;local_allowance:number|null};
+type Offer={seller_id:string;seller_name:string;slug:string;offer_id:string;name:string;label:string;price_pesewas:number;stock_status:string;stock_quantity:number|null;source_region:string;local_allowance:number|null};
 type Address={id:string;label:string;recipient:string;phone:string;region:string;locality:string;address:string;digital_address:string;revision:number};
 type Delivery={id:string;name:string;region:string;locality:string;method:string;fee_pesewas:number;min_days:number;max_days:number;pickup_address:string;revision:number};
 const valid=(v:unknown):v is string=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,120}$/.test(v);
@@ -45,21 +46,25 @@ export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentC
  }
  }catch{console.warn('CHECKOUT_SUPPLIER_REFRESH_FAILED');}
  }
- const rows=await db.prepare("SELECT p.slug,p.name,v.label,o.id AS offer_id,o.price_pesewas,("+stockStatus+") AS stock_status,("+stockQuantity+") AS stock_quantity,o.source_region,(SELECT json_extract(e.inputs_json,'$.local_delivery') FROM cj_published_offers po JOIN cj_variant_pricing e ON e.import_id=po.import_id AND e.external_variant_id=po.external_variant_id WHERE po.offer_id=o.id) AS local_allowance"+joins+"WHERE "+eligible+" AND o.id IN ("+lines.map(()=>'?').join(',')+")").bind(...lines.map(l=>l.offerId)).all<Offer>();
- const items=lines.map(l=>{const o=rows.results.find(x=>x.offer_id===l.offerId&&x.slug===l.slug);return { ...l,name:o?.name||l.slug,label:o?.label||'',unit_pesewas:o?.price_pesewas??null,line_pesewas:o?o.price_pesewas*l.quantity:null,stock:o?.stock_status||'unavailable',stock_quantity:o?.stock_quantity??null,source_region:o?.source_region||'',local_allowance:o?.local_allowance??null,blocker:!o?'Offer no longer eligible':o.stock_status==='out_of_stock'?'Supplier reports no stock':o.stock_status!=='in_stock'?'Supplier availability not confirmed':o.stock_quantity===null?'Supplier quantity not confirmed':o.stock_quantity<l.quantity?'Requested quantity exceeds reported stock':null};});
+ const rows=await db.prepare("SELECT p.slug,p.name,v.label,s.id AS seller_id,s.name AS seller_name,o.id AS offer_id,o.price_pesewas,("+stockStatus+") AS stock_status,("+stockQuantity+") AS stock_quantity,o.source_region,(SELECT json_extract(e.inputs_json,'$.local_delivery') FROM cj_published_offers po JOIN cj_variant_pricing e ON e.import_id=po.import_id AND e.external_variant_id=po.external_variant_id WHERE po.offer_id=o.id) AS local_allowance"+joins+"WHERE "+eligible+" AND o.id IN ("+lines.map(()=>'?').join(',')+")").bind(...lines.map(l=>l.offerId)).all<Offer>();
+ const items=lines.map(l=>{const o=rows.results.find(x=>x.offer_id===l.offerId&&x.slug===l.slug);return { ...l,name:o?.name||l.slug,seller_id:o?.seller_id||'',seller_name:o?.seller_name||'',label:o?.label||'',unit_pesewas:o?.price_pesewas??null,line_pesewas:o?o.price_pesewas*l.quantity:null,stock:o?.stock_status||'unavailable',stock_quantity:o?.stock_quantity??null,source_region:o?.source_region||'',local_allowance:o?.local_allowance??null,blocker:!o?'Offer no longer eligible':o.stock_status==='out_of_stock'?'Supplier reports no stock':o.stock_status!=='in_stock'?'Supplier availability not confirmed':o.stock_quantity===null?'Supplier quantity not confirmed':o.stock_quantity<l.quantity?'Requested quantity exceeds reported stock':null};});
  const subtotal=items.reduce((n,x)=>n+(x.line_pesewas??0),0);
  // International freight and other allowances already embedded in catalogue prices are never added again.
  // Unknown local allowance (manual offers) or nonzero embedded allowance needs human review.
- const review=pendingDelivery||items.some(x=>x.source_region!=='local'||(x.local_allowance!==null&&x.local_allowance!==0));
+ const groups=groupSellerLines(items);
+ const multiple=groups.length>1;
+ const review=multiple||pendingDelivery||items.some(x=>x.source_region!=='local'||(x.local_allowance!==null&&x.local_allowance!==0));
  const local=review?0:delivery.fee_pesewas;
+ if(!review&&groups.length===1)groups[0].delivery_pesewas=local;
  const total=subtotal+local;
  if(!Number.isSafeInteger(total)||total>100000000000000)return json({error:'Cart exceeds supported monetary range'},400);
  const blockers=items.filter(x=>x.blocker).map(x=>x.name+': '+x.blocker);
  if(pendingDelivery)blockers.push('No delivery price or date confirmed. Administrator must arrange delivery and review the final quotation.');
- if(review)blockers.push('Review international freight, taxes and any embedded local delivery allowance before payment; local charge is not added yet.');
+ if(multiple)blockers.push('Multiple seller shipments require individual delivery charges and dates to be reviewed before payment.');
+ if(review&&!multiple)blockers.push('Review international freight, taxes and any embedded local delivery allowance before payment; local charge is not added yet.');
  if(items.some(x=>x.blocker))return json({error:'Cart contains unavailable items. Remove them or request sourcing separately.',blockers},409);
  const standard= !review&&!blockers.length&&items.every(x=>x.stock==='in_stock'&&x.stock_quantity!==null&&x.stock_quantity>=x.quantity)&&total>0&&total<=100000000000;
- const snapshot={items,address,delivery,checkout_path:standard?'standard':'quotation',subtotal_pesewas:subtotal,local_delivery_pesewas:local,estimated_total_pesewas:total,local_delivery_pending:review,blockers,payment_enabled:standard&&testPaymentsEnabled(config)};
+ const snapshot={items,seller_groups:groups,address,delivery,checkout_path:standard?'standard':'quotation',subtotal_pesewas:subtotal,local_delivery_pesewas:local,estimated_total_pesewas:total,local_delivery_pending:review,blockers,payment_enabled:standard&&testPaymentsEnabled(config)};
  const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(snapshot)))),x=>x.toString(16).padStart(2,'0')).join('');
  if(d.action==='preview')return json({...snapshot,fingerprint});
  if(d.action==='place'&&(!standard||!testPaymentsEnabled(config)))return json({error:'Direct test checkout unavailable; request a quotation or enable test payments'},409);
