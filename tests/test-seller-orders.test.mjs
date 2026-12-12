@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+test('test holds prevent concurrent overbooking and seller records remain test only',()=>{
+ const db=new DatabaseSync(':memory:');
+ try{
+ db.exec('PRAGMA foreign_keys=ON');
+ for(const f of ['0001_foundation.sql','0002_authentication.sql','0025_checkout_preparations.sql','0026_paystack_payments.sql','0027_test_orders.sql','0028_vendor_foundation.sql','0030_vendor_listings.sql','0031_vendor_catalogue_bridge.sql','0032_test_seller_orders.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
+ for(const id of ['seller','admin','buyer']){
+ db.prepare("INSERT INTO user_profiles(id,auth_subject,status) VALUES (?,?,'active')").run(id,id);
+ db.prepare("INSERT INTO auth_credentials(user_id,email,password_hash,salt,iterations,email_verified_at) VALUES (?,?,'hash','salt',100000,CURRENT_TIMESTAMP)").run(id,id+'@example.test');
+ }
+ db.exec("INSERT INTO user_roles VALUES ('admin','admin'); INSERT INTO suppliers(id,name,country_code,verification_status) VALUES ('s','Store','GH','verified'); INSERT INTO marketplace_vendors(id,supplier_id,store_name,slug) VALUES ('v','s','Store','store'); UPDATE marketplace_vendors SET status='approved',reviewed_by='admin',reviewed_at=CURRENT_TIMESTAMP; INSERT INTO marketplace_vendor_members(vendor_id,user_id,membership_role,status) VALUES ('v','seller','owner','active'); INSERT INTO categories(id,slug,name,active) VALUES ('c','cat','Category',1); INSERT INTO products(id,category_id,slug,name) VALUES ('p','c','product','Product'); INSERT INTO product_variants(id,product_id,sku,label) VALUES ('pv','p','sku','Standard'); INSERT INTO marketplace_vendor_listings(id,vendor_id,category_id,product_name,description,variant_label,seller_sku,price_pesewas,stock_quantity,delivery_min_days,delivery_max_days,actor_id) VALUES ('l','v','c','Product','','Standard','seller-sku',100,5,1,3,'seller'); UPDATE marketplace_vendor_listings SET status='submitted',revision=2 WHERE id='l'; UPDATE marketplace_vendor_listings SET status='accepted',revision=3,actor_id='admin',reviewed_by='admin' WHERE id='l'; INSERT INTO marketplace_listing_links(listing_id,variant_id,offer_id,actor_id) VALUES ('l','pv','o','admin'); UPDATE supplier_offers SET status='active',verified_at=CURRENT_TIMESTAMP WHERE id='o'");
+ const snap=JSON.stringify({items:[{offerId:'o',name:'Product',label:'Standard',quantity:4,unit_pesewas:100,line_pesewas:400,seller_name:'Store'}]});
+ for(const n of ['1','2']){
+ db.prepare("INSERT INTO checkout_preparations(id,customer_id,request_key,snapshot_json,subtotal_pesewas,local_delivery_pesewas,estimated_total_pesewas,expires_at) VALUES (?,'buyer',?,?,400,0,400,unixepoch()+3600)").run('c'+n,n,snap);
+ db.prepare("INSERT INTO payment_quotes(id,checkout_id,customer_id,amount_pesewas,review_note,approved_by,expires_at) VALUES (?,?,'buyer',400,'test','admin',unixepoch()+3600)").run('q'+n,'c'+n);
+ }
+ const tx=db.prepare("INSERT INTO payment_transactions(reference,quote_id,amount_pesewas,mode,status) VALUES (?,?,400,'test','initializing')");
+ tx.run('t1','q1');assert.throws(()=>tx.run('t2','q2'));
+ db.exec("UPDATE marketplace_test_holds SET expires_at=unixepoch()-1 WHERE payment_reference='t1'");
+ tx.run('t2','q2');
+ db.exec("UPDATE payment_transactions SET status='paid',provider_id='2',verified_at=CURRENT_TIMESTAMP WHERE reference='t2'");
+ db.prepare("INSERT INTO test_orders(id,payment_reference,checkout_id,customer_id,amount_pesewas,snapshot_json) VALUES ('order','t2','c2','buyer',400,?)").run(snap);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM marketplace_test_seller_orders').get().n,1);
+ assert.equal(db.prepare("SELECT stock_quantity FROM supplier_offers WHERE id='o'").get().stock_quantity,5);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM marketplace_active_test_holds').get().n,0);
+ }finally{db.close();}
+});

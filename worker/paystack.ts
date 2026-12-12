@@ -19,7 +19,7 @@ async function reconcile(db:AuthDB,c:PaymentConfig,tx:Tx){
  const data=await provider(c,'/transaction/verify/'+encodeURIComponent(tx.reference));
  if(data.status!=='success')return tx.status;
  if(!matchesPayment(data,tx)){await db.prepare("UPDATE payment_transactions SET status='review_required' WHERE reference=? AND status<>'paid'").bind(tx.reference).run();return 'review_required';}
- await db.prepare("UPDATE payment_transactions SET status='paid',provider_id=?,verified_at=CURRENT_TIMESTAMP WHERE reference=? AND status<>'paid'").bind(String(data.id),tx.reference).run();return 'paid';
+ await db.prepare("UPDATE payment_transactions SET status='paid',provider_id=?,verified_at=CURRENT_TIMESTAMP WHERE reference=? AND status<>'paid'").bind(String(data.id),tx.reference).run();await recordTestOrder(db,tx.reference);return 'paid';
 }
 export async function paymentAdmin(req:Request,db:AuthDB,c:PaymentConfig,actor:string){
  if(req.method==='GET'){
@@ -62,7 +62,7 @@ export async function paymentCustomer(req:Request,db:AuthDB,c:PaymentConfig,user
 
  for(const item of snap.items){const o=await db.prepare('SELECT o.price_pesewas,('+stockStatus+') AS stock_status,('+stockQuantity+') AS stock_quantity,o.source_region'+joins+' WHERE '+eligible+' AND o.id=? AND p.slug=?').bind(item.offerId,item.slug).first<{price_pesewas:number;stock_status:string;stock_quantity:number|null;source_region:string}>();if(!o||o.price_pesewas!==item.unit_pesewas||o.stock_status!=='in_stock'||o.stock_quantity===null||(quote.standard&&(o.source_region!=='local'||o.stock_status!=='in_stock'||o.stock_quantity===null))||(o.stock_quantity!==null&&o.stock_quantity<item.quantity))return json({error:'Catalogue changed; request a new quote'},409);}
  const ref='dsgh-'+crypto.randomUUID();
- const inserted=await db.prepare("INSERT INTO payment_transactions(reference,quote_id,amount_pesewas,mode,status) SELECT ?,q.id,q.amount_pesewas,'test','initializing' FROM payment_quotes q JOIN checkout_preparations p ON p.id=q.checkout_id WHERE q.id=? AND q.expires_at>? AND p.status='draft' ON CONFLICT(quote_id) DO NOTHING RETURNING reference").bind(ref,quote.id,now()).first();
+ let inserted;try{inserted=await db.prepare("INSERT INTO payment_transactions(reference,quote_id,amount_pesewas,mode,status) SELECT ?,q.id,q.amount_pesewas,'test','initializing' FROM payment_quotes q JOIN checkout_preparations p ON p.id=q.checkout_id WHERE q.id=? AND q.expires_at>? AND p.status='draft' ON CONFLICT(quote_id) DO NOTHING RETURNING reference").bind(ref,quote.id,now()).first();}catch{return json({error:'Stock hold unavailable or checkout changed. Refresh your checkout before trying again.'},409);}
  if(!inserted){const old=await db.prepare('SELECT reference,status,authorization_url FROM payment_transactions WHERE quote_id=?').bind(quote.id).first<{reference:string;status:string;authorization_url:string|null}>();return old?.status==='pending'&&old.authorization_url?json(old):json({error:'Transaction already created; verify existing reference or contact support',reference:old?.reference},409);}
  try{
  const result=await provider(c,'/transaction/initialize',{email:user.email,amount:quote.amount_pesewas,currency:'GHS',reference:ref,channels:['card','mobile_money'],callback_url:'https://dropshipgh.com/checkout'});
