@@ -1,3 +1,4 @@
+import {testSettlements} from './test-settlements';
 import {testEarnings} from './test-earnings';
 import {testFulfilment} from './test-fulfilment';
 import {vendorInventory} from './vendor-inventory';
@@ -55,6 +56,11 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  if(path==='/api/account/vendor-inventory'){
  if(!p.user.email_verified_at)return json({error:'Verified account required'},403);
  return vendorInventory(request,db,p.user.id);
+ }
+ if(path==='/api/account/test-settlements'||path==='/api/admin/test-settlements'){
+ const admin=path.startsWith('/api/admin/');
+ if(admin?!permitted(p,'admin:supplier:write'):!p.user.email_verified_at)return json({error:'Forbidden'},403);
+ return testSettlements(request,db,p.user.id,admin);
  }
  if(path==='/api/account/test-earnings'||path==='/api/admin/test-earnings'){
  const admin=path.startsWith('/api/admin/');
