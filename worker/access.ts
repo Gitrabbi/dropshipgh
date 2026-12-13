@@ -1,3 +1,4 @@
+import {together} from './together';
 import {resellerProcurement} from './reseller-procurement';
 import {resellerQuotes} from './reseller-quotes';
 import {testSettlements} from './test-settlements';
@@ -55,6 +56,11 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  const admin=path.startsWith('/api/admin/');
  if(admin?!permitted(p,'admin:overview'):!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Forbidden'},403);
  return resellerQuotes(request,db,path,p.user.id,admin,sourcingEnabled);
+ }
+ if(path==='/api/account/together'||path==='/api/admin/together'){
+ const admin=path.startsWith('/api/admin/');
+ if(admin?!permitted(p,'admin:overview'):!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Forbidden'},403);
+ return together(request,db,p.user.id,admin,sourcingEnabled);
  }
  if(path==='/api/admin/vendor-catalogue'){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
