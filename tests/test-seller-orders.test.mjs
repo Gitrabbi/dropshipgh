@@ -6,7 +6,7 @@ test('test holds prevent concurrent overbooking and seller records remain test o
  const db=new DatabaseSync(':memory:');
  try{
  db.exec('PRAGMA foreign_keys=ON');
- for(const f of ['0001_foundation.sql','0002_authentication.sql','0025_checkout_preparations.sql','0026_paystack_payments.sql','0027_test_orders.sql','0028_vendor_foundation.sql','0030_vendor_listings.sql','0031_vendor_catalogue_bridge.sql','0032_test_seller_orders.sql','0033_test_vendor_fulfilment.sql','0034_test_vendor_earnings.sql','0035_test_settlements.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
+ for(const f of ['0001_foundation.sql','0002_authentication.sql','0025_checkout_preparations.sql','0026_paystack_payments.sql','0027_test_orders.sql','0028_vendor_foundation.sql','0030_vendor_listings.sql','0031_vendor_catalogue_bridge.sql','0032_test_seller_orders.sql','0033_test_vendor_fulfilment.sql','0034_test_vendor_earnings.sql','0035_test_settlements.sql','0045_test_transaction_integrity.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
  for(const id of ['seller','admin','buyer']){
  db.prepare("INSERT INTO user_profiles(id,auth_subject,status) VALUES (?,?,'active')").run(id,id);
  db.prepare("INSERT INTO auth_credentials(user_id,email,password_hash,salt,iterations,email_verified_at) VALUES (?,?,'hash','salt',100000,CURRENT_TIMESTAMP)").run(id,id+'@example.test');
@@ -19,10 +19,15 @@ test('test holds prevent concurrent overbooking and seller records remain test o
  }
  const tx=db.prepare("INSERT INTO payment_transactions(reference,quote_id,amount_pesewas,mode,status) VALUES (?,?,400,'test','initializing')");
  tx.run('t1','q1');assert.throws(()=>tx.run('t2','q2'));
+ assert.throws(()=>db.exec("UPDATE supplier_offers SET stock_quantity=3 WHERE id='o'"));
  db.exec("UPDATE marketplace_test_holds SET expires_at=unixepoch()-1 WHERE payment_reference='t1'");
  tx.run('t2','q2');
  db.exec("UPDATE payment_transactions SET status='paid',provider_id='2',verified_at=CURRENT_TIMESTAMP WHERE reference='t2'");
- db.prepare("INSERT INTO test_orders(id,payment_reference,checkout_id,customer_id,amount_pesewas,snapshot_json) VALUES ('order','t2','c2','buyer',400,?)").run(snap);
+ assert.equal(db.prepare("SELECT id FROM test_orders WHERE payment_reference='t2'").get().id,'test-t2');
+ db.exec("UPDATE payment_transactions SET status='paid',provider_id='1',verified_at=CURRENT_TIMESTAMP WHERE reference='t1'");
+ assert.equal(db.prepare("SELECT reason FROM test_payment_reviews WHERE reference='t1'").get().reason,'stock_or_supplier_review');
+ assert.equal(db.prepare("SELECT count(*) AS n FROM test_orders WHERE payment_reference='t1'").get().n,0);
+ assert.throws(()=>db.exec("UPDATE payment_transactions SET amount_pesewas=1 WHERE reference='t2'"));
  assert.equal(db.prepare('SELECT count(*) AS n FROM marketplace_test_seller_orders').get().n,1);
  const earnings=db.prepare('SELECT * FROM marketplace_test_earnings_status').get();
  assert.equal(earnings.gross_pesewas,400);
@@ -35,7 +40,7 @@ test('test holds prevent concurrent overbooking and seller records remain test o
  assert.throws(()=>db.exec('UPDATE marketplace_test_earnings SET commission_pesewas=0,net_pesewas=400'));
  assert.equal(db.prepare("SELECT stock_quantity FROM supplier_offers WHERE id='o'").get().stock_quantity,5);
  assert.equal(db.prepare('SELECT count(*) AS n FROM marketplace_active_test_holds').get().n,0);
- const event=db.prepare("INSERT INTO marketplace_test_fulfilment_events(id,test_order_id,supplier_id,source_region,actor_id,revision,state,note) VALUES (?,'order','s','local',?,?,?,?)");
+ const event=db.prepare("INSERT INTO marketplace_test_fulfilment_events(id,test_order_id,supplier_id,source_region,actor_id,revision,state,note) VALUES (?,'test-t2','s','local',?,?,?,?)");
  assert.throws(()=>event.run('skip','seller',1,'delivered',''));
  assert.throws(()=>event.run('wrong','buyer',1,'accepted',''));
  assert.throws(()=>event.run('cancel','seller',1,'cancelled',''));
@@ -44,7 +49,7 @@ test('test holds prevent concurrent overbooking and seller records remain test o
  for(const [rev,state] of [[2,'processing'],[3,'ready_for_dispatch'],[4,'shipped'],[5,'delivered']])event.run('e'+rev,'seller',rev,state,'');
  assert.equal(db.prepare('SELECT fulfilment_state FROM marketplace_test_fulfilment_current').get().fulfilment_state,'delivered');
  assert.equal(db.prepare('SELECT settlement_state FROM marketplace_test_earnings_status').get().settlement_state,'hold');
- assert.throws(()=>db.exec("INSERT INTO marketplace_test_settlements(id,test_order_id,supplier_id,source_region,amount_pesewas,requested_by) VALUES ('settlement','order','s','local',360,'seller')"));
+ assert.throws(()=>db.exec("INSERT INTO marketplace_test_settlements(id,test_order_id,supplier_id,source_region,amount_pesewas,requested_by) VALUES ('settlement','test-t2','s','local',360,'seller')"));
  // Use a temporary clock-independent fixture: a second policy with zero hold
  // is tested separately from the immutable original seven-day earnings.
  assert.equal(db.prepare('SELECT reconciliation_state FROM marketplace_test_settlement_reconciliation').get().reconciliation_state,'hold');
