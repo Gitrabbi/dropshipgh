@@ -6,7 +6,7 @@ test('group sourcing interest respects campaign state, verified users and capaci
  const db=new DatabaseSync(':memory:');
  try{
  db.exec('PRAGMA foreign_keys=ON');
- for(const f of ['0001_foundation.sql','0002_authentication.sql','0039_together_campaigns.sql','0040_together_confirmation.sql','0041_together_allocations.sql','0042_together_distribution.sql','0043_business_inventory.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
+ for(const f of ['0001_foundation.sql','0002_authentication.sql','0039_together_campaigns.sql','0040_together_confirmation.sql','0041_together_allocations.sql','0042_together_distribution.sql','0043_business_inventory.sql','0028_vendor_foundation.sql','0044_business_resale_plans.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
  for(const id of ['buyer','other','admin']){
  db.prepare("INSERT INTO user_profiles(id,auth_subject,status) VALUES (?,?,'active')").run(id,id);
  db.prepare("INSERT INTO auth_credentials(user_id,email,password_hash,salt,iterations,email_verified_at) VALUES (?,?,'hash','salt',100000,CURRENT_TIMESTAMP)").run(id,id+'@example.test');
@@ -73,6 +73,14 @@ test('group sourcing interest respects campaign state, verified users and capaci
  assert.equal(db.prepare("SELECT acquisition_pesewas FROM business_test_inventory_register WHERE user_id='buyer'").get().acquisition_pesewas,540);
  assert.equal(db.prepare("SELECT count(*) AS n FROM business_test_inventory_sources WHERE user_id='buyer' AND import_status='eligible'").get().n,0);
  assert.throws(()=>db.exec("UPDATE business_test_inventory SET quantity=10"));
+ db.exec("INSERT INTO marketplace_vendors(id,supplier_id,store_name,slug) VALUES ('v','s','Store','store'); UPDATE marketplace_vendors SET status='approved',reviewed_by='admin',reviewed_at=CURRENT_TIMESTAMP WHERE id='v'; INSERT INTO marketplace_vendor_members(vendor_id,user_id,membership_role,status) VALUES ('v','buyer','owner','active')");
+ const plan=db.prepare("INSERT INTO business_test_resale_plans(id,campaign_id,user_id,vendor_id,title,quantity,unit_cost_pesewas,resale_unit_pesewas,commission_bps,other_cost_pesewas) VALUES (?,'d','buyer','v','Fans',?,90,150,1000,10)");
+ assert.throws(()=>plan.run('oversize',7));plan.run('p',4);
+ assert.throws(()=>plan.run('excess',3));
+ assert.equal(db.prepare("SELECT projected_profit_pesewas FROM business_test_resale_summary WHERE id='p'").get().projected_profit_pesewas,170);
+ assert.throws(()=>db.exec("UPDATE business_test_resale_plans SET quantity=2 WHERE id='p'"));
+ db.exec("UPDATE business_test_resale_plans SET status='archived',revision=2 WHERE id='p'");
+ plan.run('p2',6);
  // Restore the fixture to its prior confirmation stage for existing tests.
  db.exec("UPDATE together_rounds SET status='confirming',revision=1,deadline=unixepoch()+3600 WHERE campaign_id='d'");
  db.exec("UPDATE together_confirmations SET quantity=0,revision=2 WHERE campaign_id='d' AND user_id='other'");
