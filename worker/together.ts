@@ -8,7 +8,8 @@ export async function together(req:Request,db:AuthDB,actor:string|null,admin:boo
  const join=actor&&!admin?' LEFT JOIN together_commitments j ON j.campaign_id=c.id AND j.user_id=?':'';
  const where=admin?'':actor?" WHERE c.status<>'draft' AND (c.status='open' OR j.user_id IS NOT NULL)":" WHERE c.status='open'";
  const rows=await db.prepare('SELECT '+fields+extra+' FROM together_campaign_summary c'+join+where+' ORDER BY c.created_at DESC,c.id LIMIT 100').bind(...(actor&&!admin?[actor]:[])).all();
- return json({data:rows.results,non_binding:true});
+ const suppliers=admin?(await db.prepare("SELECT id,name,country_code FROM suppliers WHERE verification_status='verified' ORDER BY name,id").all()).results:undefined;
+ return json({data:rows.results,non_binding:true,...(admin?{suppliers}: {})});
  }
  if(!actor||!['POST','PATCH'].includes(req.method))return json({error:'Method not allowed'},405);
  if(req.headers.get('Origin')!==new URL(req.url).origin)return json({error:'Request origin not allowed'},403);
@@ -19,6 +20,9 @@ export async function together(req:Request,db:AuthDB,actor:string|null,admin:boo
  try{
  if(admin&&req.method==='POST'){
  if(!string(d.supplier_id,100)||!string(d.title,120)||!string(d.description,2000)||!string(d.evidence,2000)||!integer(d.unit_pesewas,1,100000000)||!integer(d.moq,2,100000)||!integer(d.capacity,d.moq,100000)||!integer(d.per_customer_limit,1,d.capacity)||!integer(d.deadline,Math.floor(Date.now()/1000)+1,Math.floor(Date.now()/1000)+7776000))return json({error:'Check supplier, price, MOQ, capacity, deadline and evidence'},400);
+ const supplier=await db.prepare("SELECT verification_status FROM suppliers WHERE id=?").bind(d.supplier_id).first<{verification_status:string}>();
+ if(!supplier)return json({error:'Supplier not found. Select an existing supplier from the verified supplier list.'},400);
+ if(supplier.verification_status!=='verified')return json({error:'Supplier must be verified before creating a group campaign.'},409);
  const row=await db.prepare('INSERT INTO together_campaigns(id,supplier_id,title,description,unit_pesewas,moq,capacity,per_customer_limit,deadline,evidence,actor_id) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id,status').bind(crypto.randomUUID(),d.supplier_id,d.title.trim(),d.description.trim(),d.unit_pesewas,d.moq,d.capacity,d.per_customer_limit,d.deadline,d.evidence.trim(),actor).first();
  return json({data:row},201);
  }
@@ -30,5 +34,5 @@ export async function together(req:Request,db:AuthDB,actor:string|null,admin:boo
  if(req.method!=='POST'||!integer(d.quantity,0,100000))return json({error:'Enter whole units'},400);
  const row=d.revision===0?await db.prepare('INSERT INTO together_commitments(campaign_id,user_id,quantity) VALUES (?,?,?) RETURNING quantity,revision').bind(d.id,actor,d.quantity).first():await db.prepare('UPDATE together_commitments SET quantity=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE campaign_id=? AND user_id=? AND revision=? RETURNING quantity,revision').bind(d.quantity,d.id,actor,d.revision).first();
  return row?json({data:row}):json({error:'Commitment changed; refresh'},409);
- }catch{return json({error:'Campaign unavailable, limit exceeded or record changed. Refresh and retry.'},409);}
+ }catch{if(admin&&req.method==='POST'){console.warn('TOGETHER_CAMPAIGN_CREATE_FAILED');return json({error:'Unable to save campaign draft. Check supplier verification and closing date, then retry.'},409);}return json({error:'Campaign unavailable, limit exceeded or record changed. Refresh and retry.'},409);}
 }
