@@ -81,6 +81,13 @@ test('group sourcing interest respects campaign state, verified users and capaci
  assert.throws(()=>db.exec("UPDATE business_test_resale_plans SET quantity=2 WHERE id='p'"));
  db.exec("UPDATE business_test_resale_plans SET status='archived',revision=2 WHERE id='p'");
  plan.run('p2',6);
+ const summary=db.prepare("SELECT effective_status AS status,count(*) AS plans,sum(projected_profit_pesewas) AS projected_profit_pesewas FROM business_test_resale_summary WHERE user_id=? GROUP BY effective_status");
+ assert.equal(summary.all('other').length,0);
+ assert.equal(summary.all('buyer').find(x=>x.status==='simulation_only').plans,1);
+ assert.equal(summary.all('buyer').find(x=>x.status==='archived').plans,1);
+ const group=db.prepare("SELECT sum(j.quantity) AS interest_units,sum(f.quantity) AS confirmed_units,sum(CASE WHEN d.status='delivered_test' THEN d.quantity ELSE 0 END) AS delivered_units FROM together_commitments j LEFT JOIN together_confirmations f ON f.campaign_id=j.campaign_id AND f.user_id=j.user_id LEFT JOIN together_test_distribution d ON d.campaign_id=j.campaign_id AND d.user_id=j.user_id WHERE j.user_id=? AND j.quantity>0");
+ assert.equal(group.get('buyer').delivered_units,6);
+ assert.equal(group.get('other').delivered_units,0);
  // Restore the fixture to its prior confirmation stage for existing tests.
  db.exec("UPDATE together_rounds SET status='confirming',revision=1,deadline=unixepoch()+3600 WHERE campaign_id='d'");
  db.exec("UPDATE together_confirmations SET quantity=0,revision=2 WHERE campaign_id='d' AND user_id='other'");
