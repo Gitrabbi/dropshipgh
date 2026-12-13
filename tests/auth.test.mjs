@@ -224,7 +224,7 @@ test('admin catalogue lifecycle from starter category to eligible public offer a
 }finally{db.close();}});
 
 test('sourcing pilot enforces ownership, verification, status transitions and audit',async()=>{const {db,env}=fixture();try{
- db.exec(readFileSync(new URL('../migrations/0006_sourcing_requests.sql',import.meta.url),'utf8'));
+ db.exec(readFileSync(new URL('../migrations/0006_sourcing_requests.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../migrations/0036_reseller_procurement.sql',import.meta.url),'utf8'));
  env.AUTH_ENABLED='true';env.REGISTRATION_ENABLED='true';
  async function account(email){const r=await req(env,'register',{name:'QA',email,password:'A test password 123'});assert.equal(r.status,201);return r.headers.get('set-cookie').split(';')[0];}
  const a=await account('source-a@example.test'),b=await account('source-b@example.test'),admin=await account('source-admin@example.test');
@@ -257,7 +257,7 @@ test('sourcing pilot enforces ownership, verification, status transitions and au
 }finally{db.close();}});
 
 test('private sourcing photos enforce owner access, formats, limits and request status',async()=>{const {db,env}=fixture();try{
- for(const name of ['0006_sourcing_requests.sql','0007_sourcing_photos.sql','0008_d1_source_photos.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0006_sourcing_requests.sql','0036_reseller_procurement.sql','0007_sourcing_photos.sql','0008_d1_source_photos.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
  Object.assign(env,{AUTH_ENABLED:'true',REGISTRATION_ENABLED:'true',SOURCING_ENABLED:'true',SOURCE_PHOTOS_ENABLED:'true'});
  async function account(email){const r=await req(env,'register',{name:'QA',email,password:'A test password 123'});assert.equal(r.status,201);return r.headers.get('set-cookie').split(';')[0];}
  const a=await account('photo-a@example.test'),b=await account('photo-b@example.test'),admin=await account('photo-admin@example.test');
@@ -287,7 +287,7 @@ test('private sourcing photos enforce owner access, formats, limits and request 
 }finally{db.close();}});
 
 test('initial sourcing form saves photos and request atomically and permits link/photo-only reference',async()=>{const {db,env}=fixture();try{
- for(const name of ['0006_sourcing_requests.sql','0007_sourcing_photos.sql','0008_d1_source_photos.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0006_sourcing_requests.sql','0036_reseller_procurement.sql','0007_sourcing_photos.sql','0008_d1_source_photos.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
  Object.assign(env,{AUTH_ENABLED:'true',REGISTRATION_ENABLED:'true',SOURCING_ENABLED:'true',SOURCE_PHOTOS_ENABLED:'true'});
  const reg=await req(env,'register',{name:'QA',email:'inline-photo@example.test',password:'A test password 123'});assert.equal(reg.status,201);
  const cookie=reg.headers.get('set-cookie').split(';')[0];db.exec("UPDATE auth_credentials SET email_verified_at=CURRENT_TIMESTAMP");
@@ -315,7 +315,7 @@ test('initial sourcing form saves photos and request atomically and permits link
 }finally{db.close();}});
 
 test('internal supplier comparison protects commercial evidence and selects only eligible candidates',async()=>{const {db,env}=fixture();try{
- for(const name of ['0006_sourcing_requests.sql','0009_sourcing_candidates.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0006_sourcing_requests.sql','0036_reseller_procurement.sql','0009_sourcing_candidates.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
  Object.assign(env,{AUTH_ENABLED:'true',REGISTRATION_ENABLED:'true',SOURCING_ENABLED:'true'});
  async function account(email){const r=await req(env,'register',{name:'QA',email,password:'A test password 123'});assert.equal(r.status,201);return r.headers.get('set-cookie').split(';')[0];}
  const customer=await account('candidate-customer@example.test'),admin=await account('candidate-admin@example.test');
@@ -350,7 +350,7 @@ test('internal supplier comparison protects commercial evidence and selects only
 }finally{db.close();}});
 
 test('TrueCost computes authoritative totals, checks access and invalidates changed cost basis',async()=>{const {db,env}=fixture();try{
- for(const name of ['0006_sourcing_requests.sql','0009_sourcing_candidates.sql','0010_truecost.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
+ for(const name of ['0006_sourcing_requests.sql','0036_reseller_procurement.sql','0009_sourcing_candidates.sql','0010_truecost.sql'])db.exec(readFileSync(new URL('../migrations/'+name,import.meta.url),'utf8'));
  Object.assign(env,{AUTH_ENABLED:'true',REGISTRATION_ENABLED:'true',SOURCING_ENABLED:'true'});
  async function account(email){const r=await req(env,'register',{name:'QA',email,password:'A test password 123'});assert.equal(r.status,201);return r.headers.get('set-cookie').split(';')[0];}
  const customer=await account('cost-customer@example.test'),admin=await account('cost-admin@example.test');
