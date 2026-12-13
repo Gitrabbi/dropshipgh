@@ -1,3 +1,4 @@
+import {businessInventory} from './business-inventory';
 import {togetherDistribution} from './together-distribution';
 import {togetherAllocations} from './together-allocations';
 import {togetherRounds} from './together-rounds';
@@ -59,6 +60,10 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  const admin=path.startsWith('/api/admin/');
  if(admin?!permitted(p,'admin:overview'):!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Forbidden'},403);
  return resellerQuotes(request,db,path,p.user.id,admin,sourcingEnabled);
+ }
+ if(path==='/api/account/business-inventory'){
+ if(!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Verified customer account required'},403);
+ return businessInventory(request,db,p.user.id);
  }
  if(path==='/api/account/together-distribution'||path==='/api/admin/together-distribution'){
  const admin=path.startsWith('/api/admin/');
