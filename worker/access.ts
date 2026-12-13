@@ -1,3 +1,4 @@
+import {resellerProcurement} from './reseller-procurement';
 import {resellerQuotes} from './reseller-quotes';
 import {testSettlements} from './test-settlements';
 import {testEarnings} from './test-earnings';
@@ -45,6 +46,11 @@ const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,
 export async function protectedApi(request:Request,db:AuthDB,path:string,enabled:boolean,sourcingEnabled=false,photosEnabled=false,cjConfig:CJConfig&PaymentConfig&EmailConfig={}){
  if(!enabled)return json({error:'Account access is not yet enabled'},503);
  const p=await principal(request,db);if(!p)return json({error:'Authentication required'},401);
+ if(/^\/api\/(account|admin)\/reseller-procurement\//.test(path)){
+ const admin=path.startsWith('/api/admin/');
+ if(admin?!permitted(p,'admin:overview'):!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Forbidden'},403);
+ return resellerProcurement(request,db,path,p.user.id,admin,sourcingEnabled);
+ }
  if(/^\/api\/(account|admin)\/reseller-quotes\//.test(path)){
  const admin=path.startsWith('/api/admin/');
  if(admin?!permitted(p,'admin:overview'):!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Forbidden'},403);
