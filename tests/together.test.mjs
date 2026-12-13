@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+test('group sourcing interest respects campaign state, verified users and capacity',()=>{
+ const db=new DatabaseSync(':memory:');
+ try{
+ db.exec('PRAGMA foreign_keys=ON');
+ for(const f of ['0001_foundation.sql','0002_authentication.sql','0039_together_campaigns.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
+ for(const id of ['buyer','other','admin']){
+ db.prepare("INSERT INTO user_profiles(id,auth_subject,status) VALUES (?,?,'active')").run(id,id);
+ db.prepare("INSERT INTO auth_credentials(user_id,email,password_hash,salt,iterations,email_verified_at) VALUES (?,?,'hash','salt',100000,CURRENT_TIMESTAMP)").run(id,id+'@example.test');
+ db.prepare("INSERT INTO user_roles(user_id,role_id) VALUES (?,?)").run(id,id==='admin'?'admin':'customer');
+ }
+ db.exec("INSERT INTO suppliers(id,name,country_code,verification_status) VALUES ('s','Supplier','GH','verified'); INSERT INTO together_campaigns(id,supplier_id,title,description,unit_pesewas,moq,capacity,per_customer_limit,deadline,evidence,actor_id) VALUES ('c','s','Fans','Fans',100,10,12,8,unixepoch()+3600,'Reviewed','admin')");
+ const join=db.prepare("INSERT INTO together_commitments(campaign_id,user_id,quantity) VALUES ('c',?,?)");
+ assert.throws(()=>join.run('buyer',5));
+ db.exec("UPDATE together_campaigns SET status='open',revision=2 WHERE id='c'");
+ assert.throws(()=>join.run('admin',5));assert.throws(()=>join.run('buyer',9));
+ join.run('buyer',8);assert.throws(()=>join.run('other',5));join.run('other',4);
+ assert.equal(db.prepare("SELECT joined_units FROM together_campaign_summary").get().joined_units,12);
+ assert.throws(()=>db.exec("UPDATE together_commitments SET quantity=5,revision=2 WHERE user_id='other'"));
+ db.exec("UPDATE together_commitments SET quantity=0,revision=2 WHERE user_id='buyer'");
+ assert.equal(db.prepare("SELECT participants FROM together_campaign_summary").get().participants,1);
+ db.exec("UPDATE suppliers SET verification_status='suspended' WHERE id='s'");
+ assert.equal(db.prepare("SELECT effective_status FROM together_campaign_summary").get().effective_status,'review_required');
+ assert.throws(()=>db.exec("UPDATE together_commitments SET quantity=5,revision=2 WHERE user_id='other'"));
+ db.exec("UPDATE together_campaigns SET status='closed',revision=3 WHERE id='c'");
+ assert.throws(()=>db.exec("UPDATE together_commitments SET quantity=0,revision=2 WHERE user_id='other'"));
+ }finally{db.close();}
+});
