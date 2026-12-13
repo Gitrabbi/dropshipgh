@@ -6,7 +6,7 @@ test('group sourcing interest respects campaign state, verified users and capaci
  const db=new DatabaseSync(':memory:');
  try{
  db.exec('PRAGMA foreign_keys=ON');
- for(const f of ['0001_foundation.sql','0002_authentication.sql','0039_together_campaigns.sql','0040_together_confirmation.sql','0041_together_allocations.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
+ for(const f of ['0001_foundation.sql','0002_authentication.sql','0039_together_campaigns.sql','0040_together_confirmation.sql','0041_together_allocations.sql','0042_together_distribution.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
  for(const id of ['buyer','other','admin']){
  db.prepare("INSERT INTO user_profiles(id,auth_subject,status) VALUES (?,?,'active')").run(id,id);
  db.prepare("INSERT INTO auth_credentials(user_id,email,password_hash,salt,iterations,email_verified_at) VALUES (?,?,'hash','salt',100000,CURRENT_TIMESTAMP)").run(id,id+'@example.test');
@@ -50,6 +50,20 @@ test('group sourcing interest respects campaign state, verified users and capaci
  db.exec("UPDATE together_allocations SET status='declined',revision=2,actor_id='other' WHERE user_id='other'");
  assert.equal(db.prepare("SELECT simulated_paid_pesewas FROM together_payment_summary WHERE campaign_id='d'").get().simulated_paid_pesewas,540);
  assert.throws(()=>db.exec("INSERT INTO together_payment_batches(campaign_id,deadline,actor_id) VALUES ('d',unixepoch()+3600,'admin')"));
+ const prepare=db.prepare("INSERT INTO together_test_procurement(campaign_id,quantity,actor_id) VALUES ('d',?,'admin')");
+ assert.throws(()=>prepare.run(6)); // Deadline open and insufficient test-paid MOQ.
+ // Test-only clock/fixture manipulation; production deadlines and allocations remain immutable.
+ db.exec("DROP TRIGGER together_batch_no_update; UPDATE together_payment_batches SET deadline=unixepoch()-1 WHERE campaign_id='d'");
+ assert.throws(()=>prepare.run(6)); // Deadline closed but MOQ missed.
+ db.exec("DROP TRIGGER together_allocation_update; UPDATE together_allocations SET status='simulated_paid' WHERE campaign_id='d' AND user_id='other'");
+ assert.throws(()=>prepare.run(9));prepare.run(10);assert.throws(()=>prepare.run(10));
+ assert.equal(db.prepare("SELECT sum(quantity) AS n FROM together_test_distribution WHERE campaign_id='d'").get().n,10);
+ assert.throws(()=>db.exec("UPDATE together_test_distribution SET status='ready_test',revision=2 WHERE campaign_id='d' AND user_id='buyer'"));
+ assert.throws(()=>db.exec("UPDATE together_test_procurement SET status='received_test',revision=2,customer_update='Test' WHERE campaign_id='d'"));
+ db.exec("UPDATE together_test_procurement SET status='ordered_test',revision=2,customer_update='Test order' WHERE campaign_id='d'; UPDATE together_test_procurement SET status='in_transit_test',revision=3,customer_update='Test transit' WHERE campaign_id='d'; UPDATE together_test_procurement SET status='received_test',revision=4,customer_update='Test receipt' WHERE campaign_id='d'");
+ assert.throws(()=>db.exec("UPDATE together_test_distribution SET status='delivered_test',revision=2 WHERE campaign_id='d' AND user_id='buyer'"));
+ db.exec("UPDATE together_test_distribution SET status='ready_test',revision=2 WHERE campaign_id='d' AND user_id='buyer'; UPDATE together_test_distribution SET status='delivered_test',revision=3 WHERE campaign_id='d' AND user_id='buyer'");
+ assert.equal(db.prepare("SELECT status FROM together_test_distribution WHERE campaign_id='d' AND user_id='buyer'").get().status,'delivered_test');
  // Restore the fixture to its prior confirmation stage for existing tests.
  db.exec("UPDATE together_rounds SET status='confirming',revision=1,deadline=unixepoch()+3600 WHERE campaign_id='d'");
  db.exec("UPDATE together_confirmations SET quantity=0,revision=2 WHERE campaign_id='d' AND user_id='other'");
