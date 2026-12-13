@@ -17,13 +17,13 @@ export function matchesPayment(data:any,tx:Pick<Tx,'reference'|'amount_pesewas'>
 }
 async function reconcile(db:AuthDB,c:PaymentConfig,tx:Tx){
  const data=await provider(c,'/transaction/verify/'+encodeURIComponent(tx.reference));
- if(data.status!=='success')return tx.status;
+ if(data.status!=='success')return tx.status==='paid'?'review_required':tx.status;
  if(!matchesPayment(data,tx)){await db.prepare("UPDATE payment_transactions SET status='review_required' WHERE reference=? AND status<>'paid'").bind(tx.reference).run();return 'review_required';}
- await db.prepare("UPDATE payment_transactions SET status='paid',provider_id=?,verified_at=CURRENT_TIMESTAMP WHERE reference=? AND status<>'paid'").bind(String(data.id),tx.reference).run();await recordTestOrder(db,tx.reference);return 'paid';
+ await db.prepare("UPDATE payment_transactions SET status='paid',provider_id=?,verified_at=CURRENT_TIMESTAMP WHERE reference=? AND status<>'paid'").bind(String(data.id),tx.reference).run();const order=await db.prepare('SELECT id FROM test_orders WHERE payment_reference=?').bind(tx.reference).first();return order?'paid':'review_required';
 }
 export async function paymentAdmin(req:Request,db:AuthDB,c:PaymentConfig,actor:string){
  if(req.method==='GET'){
- const rows=await db.prepare("SELECT p.id,p.customer_id,p.estimated_total_pesewas,p.expires_at,p.status,p.snapshot_json,q.id AS quote_id,q.amount_pesewas,q.review_note,t.reference,t.status AS payment_status,(SELECT id FROM test_orders WHERE payment_reference=t.reference) AS order_id FROM checkout_preparations p LEFT JOIN payment_quotes q ON q.checkout_id=p.id LEFT JOIN payment_transactions t ON t.quote_id=q.id ORDER BY p.created_at DESC,p.id LIMIT 50").all();
+ const rows=await db.prepare("SELECT p.id,p.customer_id,p.estimated_total_pesewas,p.expires_at,p.status,p.snapshot_json,q.id AS quote_id,q.amount_pesewas,q.review_note,t.reference,CASE WHEN t.status='paid' AND NOT EXISTS(SELECT 1 FROM test_orders WHERE payment_reference=t.reference) THEN 'review_required' ELSE t.status END AS payment_status,(SELECT id FROM test_orders WHERE payment_reference=t.reference) AS order_id FROM checkout_preparations p LEFT JOIN payment_quotes q ON q.checkout_id=p.id LEFT JOIN payment_transactions t ON t.quote_id=q.id ORDER BY p.created_at DESC,p.id LIMIT 50").all();
  return json({data:rows.results,enabled:testPaymentsEnabled(c),mode:'test'});
  }
  if(req.method!=='POST')return json({error:'Method not allowed'},405);
@@ -43,7 +43,7 @@ export async function paymentAdmin(req:Request,db:AuthDB,c:PaymentConfig,actor:s
 }
 export async function paymentCustomer(req:Request,db:AuthDB,c:PaymentConfig,user:{id:string;email:string}){
  if(req.method==='GET'){
- const rows=await db.prepare("SELECT q.id,q.checkout_id,q.amount_pesewas,q.review_note,q.expires_at,p.status AS draft_status,t.reference,t.status AS payment_status,(SELECT id FROM test_orders WHERE payment_reference=t.reference) AS order_id FROM payment_quotes q JOIN checkout_preparations p ON p.id=q.checkout_id LEFT JOIN payment_transactions t ON t.quote_id=q.id WHERE q.customer_id=? ORDER BY q.created_at DESC LIMIT 25").bind(user.id).all();return json({data:rows.results,enabled:testPaymentsEnabled(c),mode:'test'});
+ const rows=await db.prepare("SELECT q.id,q.checkout_id,q.amount_pesewas,q.review_note,q.expires_at,p.status AS draft_status,t.reference,CASE WHEN t.status='paid' AND NOT EXISTS(SELECT 1 FROM test_orders WHERE payment_reference=t.reference) THEN 'review_required' ELSE t.status END AS payment_status,(SELECT id FROM test_orders WHERE payment_reference=t.reference) AS order_id FROM payment_quotes q JOIN checkout_preparations p ON p.id=q.checkout_id LEFT JOIN payment_transactions t ON t.quote_id=q.id WHERE q.customer_id=? ORDER BY q.created_at DESC LIMIT 25").bind(user.id).all();return json({data:rows.results,enabled:testPaymentsEnabled(c),mode:'test'});
  }
  if(req.method!=='POST')return json({error:'Method not allowed'},405);
  if(req.headers.get('Origin')!==new URL(req.url).origin)return json({error:'Origin not allowed'},403);
@@ -88,5 +88,5 @@ export async function paystackWebhook(req:Request,db:AuthDB,c:PaymentConfig){
 }
 
 export async function recordTestOrder(db:AuthDB,reference:string){
- await db.prepare("INSERT INTO test_orders(id,payment_reference,checkout_id,customer_id,amount_pesewas,snapshot_json) SELECT ?,t.reference,p.id,q.customer_id,t.amount_pesewas,p.snapshot_json FROM payment_transactions t JOIN payment_quotes q ON q.id=t.quote_id JOIN checkout_preparations p ON p.id=q.checkout_id WHERE t.reference=? AND t.mode='test' AND t.status='paid' AND t.provider_id IS NOT NULL AND t.verified_at IS NOT NULL AND t.amount_pesewas=q.amount_pesewas AND q.customer_id=p.customer_id ON CONFLICT(payment_reference) DO NOTHING").bind('test-'+reference,reference).run();
+ await db.prepare("UPDATE payment_transactions SET status=status WHERE reference=? AND status='paid' AND mode='test'").bind(reference).run();
 }
