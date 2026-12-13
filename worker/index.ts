@@ -1,3 +1,4 @@
+import {together} from './together';
 import {paystackWebhook,type PaymentConfig} from './paystack';
 import {eligible,joins,stockStatus,stockQuantity} from './catalogue-eligibility';
 import {customerVerification} from './customer-verification';
@@ -23,6 +24,7 @@ export default {async scheduled(_event:unknown,env:Env){await scheduledMonitor(e
  if(/^\/api\/(account|admin|supplier)(\/|$)/.test(path))return await protectedApi(request,env.DB,path,env.AUTH_ENABLED==='true',env.SOURCING_ENABLED==='true',env.SOURCE_PHOTOS_ENABLED==='true',env);
  if(request.method!=='GET')return json({error:'Method not allowed'},405,{'Allow':'GET'});
  if(path==='/api/health'){const result=await env.DB.prepare("SELECT COUNT(*) AS n FROM roles WHERE id IN ('customer','admin','supplier')").first<{n:number}>();return result?.n===3?json({status:'ok',database:'ready',commerce:'disabled'}):json({status:'unavailable'},503);}
+ if(path==='/api/together')return await together(request,env.DB,null,false,env.SOURCING_ENABLED==='true');
  if(path==='/api/ghana-delivery')return publicDelivery(request,env.DB);
  if(path==='/api/categories'){const result=await env.DB.prepare("SELECT id,slug,name,description,parent_id FROM categories WHERE active=1 ORDER BY name,id LIMIT 200").all();return json({data:result.results});}
  if(path==='/api/products'){
