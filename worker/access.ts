@@ -1,3 +1,4 @@
+import {togetherAllocations} from './together-allocations';
 import {togetherRounds} from './together-rounds';
 import {together} from './together';
 import {resellerProcurement} from './reseller-procurement';
@@ -57,6 +58,11 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  const admin=path.startsWith('/api/admin/');
  if(admin?!permitted(p,'admin:overview'):!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Forbidden'},403);
  return resellerQuotes(request,db,path,p.user.id,admin,sourcingEnabled);
+ }
+ if(path==='/api/account/together-allocations'||path==='/api/admin/together-allocations'){
+ const admin=path.startsWith('/api/admin/');
+ if(admin?!permitted(p,'admin:overview'):!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Forbidden'},403);
+ return togetherAllocations(request,db,p.user.id,admin,sourcingEnabled);
  }
  if(path==='/api/account/together-rounds'||path==='/api/admin/together-rounds'){
  const admin=path.startsWith('/api/admin/');
