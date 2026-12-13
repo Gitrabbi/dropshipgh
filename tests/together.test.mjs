@@ -6,7 +6,7 @@ test('group sourcing interest respects campaign state, verified users and capaci
  const db=new DatabaseSync(':memory:');
  try{
  db.exec('PRAGMA foreign_keys=ON');
- for(const f of ['0001_foundation.sql','0002_authentication.sql','0039_together_campaigns.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
+ for(const f of ['0001_foundation.sql','0002_authentication.sql','0039_together_campaigns.sql','0040_together_confirmation.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
  for(const id of ['buyer','other','admin']){
  db.prepare("INSERT INTO user_profiles(id,auth_subject,status) VALUES (?,?,'active')").run(id,id);
  db.prepare("INSERT INTO auth_credentials(user_id,email,password_hash,salt,iterations,email_verified_at) VALUES (?,?,'hash','salt',100000,CURRENT_TIMESTAMP)").run(id,id+'@example.test');
@@ -27,5 +27,17 @@ test('group sourcing interest respects campaign state, verified users and capaci
  assert.throws(()=>db.exec("UPDATE together_commitments SET quantity=5,revision=2 WHERE user_id='other'"));
  db.exec("UPDATE together_campaigns SET status='closed',revision=3 WHERE id='c'");
  assert.throws(()=>db.exec("UPDATE together_commitments SET quantity=0,revision=2 WHERE user_id='other'"));
+ assert.throws(()=>db.exec("INSERT INTO together_rounds(campaign_id,final_unit_pesewas,final_moq,supplier_capacity,deadline,terms,evidence,actor_id) VALUES ('c',90,10,12,unixepoch()+3600,'Terms','Reviewed','admin')"));
+ // Independent eligible campaign; exercise second-stage quantity and authorization gates.
+ db.exec("UPDATE suppliers SET verification_status='verified' WHERE id='s'; INSERT INTO together_campaigns(id,supplier_id,title,description,unit_pesewas,moq,capacity,per_customer_limit,deadline,evidence,actor_id) VALUES ('d','s','Fans','Fans',100,10,12,8,unixepoch()+3600,'Reviewed','admin'); UPDATE together_campaigns SET status='open',revision=2 WHERE id='d'; INSERT INTO together_commitments(campaign_id,user_id,quantity) VALUES ('d','buyer',6),('d','other',4); UPDATE together_campaigns SET status='closed',revision=3 WHERE id='d'; INSERT INTO together_rounds(campaign_id,final_unit_pesewas,final_moq,supplier_capacity,deadline,terms,evidence,actor_id) VALUES ('d',90,10,12,unixepoch()+3600,'Terms','Reviewed','admin')");
+ const confirm=db.prepare("INSERT INTO together_confirmations(campaign_id,user_id,quantity) VALUES ('d',?,?)");
+ assert.throws(()=>confirm.run('admin',1));assert.throws(()=>confirm.run('buyer',7));
+ confirm.run('buyer',6);confirm.run('other',4);
+ assert.equal(db.prepare("SELECT confirmed_units FROM together_round_summary WHERE campaign_id='d'").get().confirmed_units,10);
+ assert.throws(()=>db.exec("UPDATE together_rounds SET status='qualified',revision=2 WHERE campaign_id='d'"));
+ db.exec("UPDATE together_confirmations SET quantity=0,revision=2 WHERE campaign_id='d' AND user_id='other'");
+ assert.equal(db.prepare("SELECT confirmed_units FROM together_round_summary WHERE campaign_id='d'").get().confirmed_units,6);
+ db.exec("UPDATE together_rounds SET status='cancelled',revision=2 WHERE campaign_id='d'");
+ assert.throws(()=>db.exec("UPDATE together_confirmations SET quantity=4,revision=3 WHERE campaign_id='d' AND user_id='other'"));
  }finally{db.close();}
 });
