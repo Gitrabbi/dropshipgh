@@ -6,7 +6,7 @@ test('group sourcing interest respects campaign state, verified users and capaci
  const db=new DatabaseSync(':memory:');
  try{
  db.exec('PRAGMA foreign_keys=ON');
- for(const f of ['0001_foundation.sql','0002_authentication.sql','0039_together_campaigns.sql','0040_together_confirmation.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
+ for(const f of ['0001_foundation.sql','0002_authentication.sql','0039_together_campaigns.sql','0040_together_confirmation.sql','0041_together_allocations.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
  for(const id of ['buyer','other','admin']){
  db.prepare("INSERT INTO user_profiles(id,auth_subject,status) VALUES (?,?,'active')").run(id,id);
  db.prepare("INSERT INTO auth_credentials(user_id,email,password_hash,salt,iterations,email_verified_at) VALUES (?,?,'hash','salt',100000,CURRENT_TIMESTAMP)").run(id,id+'@example.test');
@@ -35,6 +35,23 @@ test('group sourcing interest respects campaign state, verified users and capaci
  confirm.run('buyer',6);confirm.run('other',4);
  assert.equal(db.prepare("SELECT confirmed_units FROM together_round_summary WHERE campaign_id='d'").get().confirmed_units,10);
  assert.throws(()=>db.exec("UPDATE together_rounds SET status='qualified',revision=2 WHERE campaign_id='d'"));
+ assert.throws(()=>db.exec("INSERT INTO together_payment_batches(campaign_id,deadline,actor_id) VALUES ('d',unixepoch()+3600,'admin')"));
+ // Advance fixture clock by replacing only the immutable deadline guard in this isolated test.
+ db.exec("DROP TRIGGER together_round_update");
+ db.exec("UPDATE together_rounds SET deadline=unixepoch()-1 WHERE campaign_id='d'");
+ db.exec("UPDATE together_rounds SET status='qualified',revision=2 WHERE campaign_id='d'");
+ db.exec("INSERT INTO together_payment_batches(campaign_id,deadline,actor_id) VALUES ('d',unixepoch()+3600,'admin')");
+ assert.equal(db.prepare("SELECT allocated_units FROM together_payment_summary WHERE campaign_id='d'").get().allocated_units,10);
+ assert.equal(db.prepare("SELECT allocated_pesewas FROM together_payment_summary WHERE campaign_id='d'").get().allocated_pesewas,900);
+ assert.throws(()=>db.exec("UPDATE together_allocations SET status='simulated_paid',revision=2,actor_id='buyer' WHERE user_id='buyer'"));
+ db.exec("UPDATE together_allocations SET status='simulated_paid',revision=2,actor_id='admin' WHERE user_id='buyer'");
+ assert.equal(db.prepare("SELECT simulated_paid_units FROM together_payment_summary WHERE campaign_id='d'").get().simulated_paid_units,6);
+ assert.throws(()=>db.exec("UPDATE together_allocations SET status='simulated_paid',revision=3,actor_id='admin' WHERE user_id='buyer'"));
+ db.exec("UPDATE together_allocations SET status='declined',revision=2,actor_id='other' WHERE user_id='other'");
+ assert.equal(db.prepare("SELECT simulated_paid_pesewas FROM together_payment_summary WHERE campaign_id='d'").get().simulated_paid_pesewas,540);
+ assert.throws(()=>db.exec("INSERT INTO together_payment_batches(campaign_id,deadline,actor_id) VALUES ('d',unixepoch()+3600,'admin')"));
+ // Restore the fixture to its prior confirmation stage for existing tests.
+ db.exec("UPDATE together_rounds SET status='confirming',revision=1,deadline=unixepoch()+3600 WHERE campaign_id='d'");
  db.exec("UPDATE together_confirmations SET quantity=0,revision=2 WHERE campaign_id='d' AND user_id='other'");
  assert.equal(db.prepare("SELECT confirmed_units FROM together_round_summary WHERE campaign_id='d'").get().confirmed_units,6);
  db.exec("UPDATE together_rounds SET status='cancelled',revision=2 WHERE campaign_id='d'");
