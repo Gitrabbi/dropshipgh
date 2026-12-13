@@ -1,3 +1,4 @@
+import {launchReadiness} from './launch-readiness';
 import {businessDashboard} from './business-dashboard';
 import {businessResale} from './business-resale';
 import {businessInventory} from './business-inventory';
@@ -62,6 +63,10 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  const admin=path.startsWith('/api/admin/');
  if(admin?!permitted(p,'admin:overview'):!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Forbidden'},403);
  return resellerQuotes(request,db,path,p.user.id,admin,sourcingEnabled);
+ }
+ if(path==='/api/admin/launch-readiness'){
+ if(!permitted(p,'admin:overview'))return json({error:'Forbidden'},403);
+ return launchReadiness(request,db,cjConfig);
  }
  if(path==='/api/account/business-dashboard'){
  if(!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Verified customer account required'},403);
