@@ -1,6 +1,6 @@
 import {together} from './together';
 import {paystackWebhook,type PaymentConfig} from './paystack';
-import {eligible,joins,stockStatus,stockQuantity} from './catalogue-eligibility';
+import {eligible,joins,stockStatus,stockQuantity,availabilityReason} from './catalogue-eligibility';
 import {customerVerification} from './customer-verification';
 import {scheduledMonitor} from './cj-monitor';
 import {publicDelivery} from './ghana-delivery';
@@ -46,7 +46,7 @@ export default {async scheduled(_event:unknown,env:Env){await scheduledMonitor(e
  }
  const match=path.match(/^\/api\/products\/([a-z0-9-]{1,120})$/);
  if(match){const slug=match[1];const product=await env.DB.prepare("SELECT DISTINCT p.id,p.slug,p.name,p.description,c.slug AS category_slug,c.name AS category_name"+joins+"WHERE "+eligible+" AND p.slug=?").bind(slug).first<{id:string}>();if(!product)return json({error:'Product not found'},404);
- const offers=await env.DB.prepare("SELECT v.id AS variant_id,v.label,v.options_json,o.id AS offer_id,o.price_pesewas,o.currency,o.dispatch_country,o.source_region,("+stockStatus+") AS stock_status,("+stockQuantity+") AS stock_quantity,s.name AS seller_name,o.delivery_min_days,o.delivery_max_days"+joins+"WHERE "+eligible+" AND p.id=? ORDER BY o.price_pesewas,o.id LIMIT 200").bind(product.id).all();
+ const offers=await env.DB.prepare("SELECT v.id AS variant_id,v.label,v.options_json,o.id AS offer_id,o.price_pesewas,o.currency,o.dispatch_country,o.source_region,("+stockStatus+") AS stock_status,("+stockQuantity+") AS stock_quantity,("+availabilityReason+") AS availability_reason,s.name AS seller_name,o.delivery_min_days,o.delivery_max_days"+joins+"WHERE "+eligible+" AND p.id=? ORDER BY o.price_pesewas,o.id LIMIT 200").bind(product.id).all();
  const specifications=await env.DB.prepare("SELECT name,value FROM product_specifications WHERE product_id=? ORDER BY name LIMIT 200").bind(product.id).all();
  const images=await env.DB.prepare('SELECT source_url FROM product_images WHERE product_id=? ORDER BY sort_order LIMIT 30').bind(product.id).all<{source_url:string}>();
  return json({data:{...product,offers:offers.results,specifications:specifications.results,images:images.results.map(x=>x.source_url)},commerce:'disabled'});}
