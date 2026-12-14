@@ -6,7 +6,7 @@ test('test holds prevent concurrent overbooking and seller records remain test o
  const db=new DatabaseSync(':memory:');
  try{
  db.exec('PRAGMA foreign_keys=ON');
- for(const f of ['0001_foundation.sql','0002_authentication.sql','0025_checkout_preparations.sql','0026_paystack_payments.sql','0027_test_orders.sql','0028_vendor_foundation.sql','0030_vendor_listings.sql','0031_vendor_catalogue_bridge.sql','0032_test_seller_orders.sql','0033_test_vendor_fulfilment.sql','0034_test_vendor_earnings.sql','0035_test_settlements.sql','0045_test_transaction_integrity.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
+ for(const f of ['0001_foundation.sql','0002_authentication.sql','0025_checkout_preparations.sql','0026_paystack_payments.sql','0027_test_orders.sql','0028_vendor_foundation.sql','0030_vendor_listings.sql','0031_vendor_catalogue_bridge.sql','0032_test_seller_orders.sql','0033_test_vendor_fulfilment.sql','0034_test_vendor_earnings.sql','0035_test_settlements.sql','0045_test_transaction_integrity.sql','0046_retail_orders.sql'])db.exec(readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'));
  for(const id of ['seller','admin','buyer']){
  db.prepare("INSERT INTO user_profiles(id,auth_subject,status) VALUES (?,?,'active')").run(id,id);
  db.prepare("INSERT INTO auth_credentials(user_id,email,password_hash,salt,iterations,email_verified_at) VALUES (?,?,'hash','salt',100000,CURRENT_TIMESTAMP)").run(id,id+'@example.test');
@@ -18,6 +18,9 @@ test('test holds prevent concurrent overbooking and seller records remain test o
  db.prepare("INSERT INTO payment_quotes(id,checkout_id,customer_id,amount_pesewas,review_note,approved_by,expires_at) VALUES (?,?,'buyer',400,'test','admin',unixepoch()+3600)").run('q'+n,'c'+n);
  }
  const tx=db.prepare("INSERT INTO payment_transactions(reference,quote_id,amount_pesewas,mode,status) VALUES (?,?,400,'test','initializing')");
+ db.exec("INSERT INTO standard_checkout_quotes(quote_id) VALUES ('q1'),('q2')");
+ assert.equal(db.prepare('SELECT count(*) AS n FROM retail_order_register').get().n,2);
+ assert.equal(db.prepare("SELECT order_status FROM retail_order_register WHERE quote_id='q1'").get().order_status,'pending_payment');
  tx.run('t1','q1');assert.throws(()=>tx.run('t2','q2'));
  assert.throws(()=>db.exec("UPDATE supplier_offers SET stock_quantity=3 WHERE id='o'"));
  db.exec("UPDATE marketplace_test_holds SET expires_at=unixepoch()-1 WHERE payment_reference='t1'");
@@ -26,6 +29,8 @@ test('test holds prevent concurrent overbooking and seller records remain test o
  assert.equal(db.prepare("SELECT id FROM test_orders WHERE payment_reference='t2'").get().id,'test-t2');
  db.exec("UPDATE payment_transactions SET status='paid',provider_id='1',verified_at=CURRENT_TIMESTAMP WHERE reference='t1'");
  assert.equal(db.prepare("SELECT reason FROM test_payment_reviews WHERE reference='t1'").get().reason,'stock_or_supplier_review');
+ assert.equal(db.prepare("SELECT order_status FROM retail_order_register WHERE quote_id='q1'").get().order_status,'on_hold');
+ assert.equal(db.prepare("SELECT order_status FROM retail_order_register WHERE quote_id='q2'").get().order_status,'processing');
  assert.equal(db.prepare("SELECT count(*) AS n FROM test_orders WHERE payment_reference='t1'").get().n,0);
  assert.throws(()=>db.exec("UPDATE payment_transactions SET amount_pesewas=1 WHERE reference='t2'"));
  assert.equal(db.prepare('SELECT count(*) AS n FROM marketplace_test_seller_orders').get().n,1);
@@ -48,6 +53,7 @@ test('test holds prevent concurrent overbooking and seller records remain test o
  assert.throws(()=>event.run('stale','seller',1,'processing',''));
  for(const [rev,state] of [[2,'processing'],[3,'ready_for_dispatch'],[4,'shipped'],[5,'delivered']])event.run('e'+rev,'seller',rev,state,'');
  assert.equal(db.prepare('SELECT fulfilment_state FROM marketplace_test_fulfilment_current').get().fulfilment_state,'delivered');
+ assert.equal(db.prepare("SELECT order_status FROM retail_order_register WHERE quote_id='q2'").get().order_status,'completed');
  assert.equal(db.prepare('SELECT settlement_state FROM marketplace_test_earnings_status').get().settlement_state,'hold');
  assert.throws(()=>db.exec("INSERT INTO marketplace_test_settlements(id,test_order_id,supplier_id,source_region,amount_pesewas,requested_by) VALUES ('settlement','test-t2','s','local',360,'seller')"));
  // Use a temporary clock-independent fixture: a second policy with zero hold
