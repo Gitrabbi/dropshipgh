@@ -4,10 +4,19 @@ export interface PaymentConfig {PAYSTACK_ENABLED?:string;PAYSTACK_SECRET_KEY?:st
 const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const now=()=>Math.floor(Date.now()/1000);
 const valid=(v:unknown):v is string=>typeof v==='string'&&/^[a-zA-Z0-9-]{1,100}$/.test(v);
-export const testPaymentsEnabled=(c:PaymentConfig)=>c.PAYSTACK_ENABLED==='true'&&/^sk_test_[A-Za-z0-9]+$/.test(c.PAYSTACK_SECRET_KEY||'');
+export function testPaymentStatus(c:PaymentConfig){
+ const flag=(c.PAYSTACK_ENABLED||'').trim().toLowerCase();
+ const key=(c.PAYSTACK_SECRET_KEY||'').trim();
+ if(flag!=='true')return 'disabled' as const;
+ if(!key)return 'missing_key' as const;
+ if(key.startsWith('sk_live_'))return 'live_key_refused' as const;
+ if(!/^sk_test_[A-Za-z0-9]+$/.test(key))return 'invalid_key' as const;
+ return 'configured' as const;
+}
+export const testPaymentsEnabled=(c:PaymentConfig)=>testPaymentStatus(c)==='configured';
 type Tx={reference:string;quote_id:string;amount_pesewas:number;status:string;authorization_url:string|null;provider_id:string|null;customer_id:string;expires_at:number};
 async function provider(c:PaymentConfig,path:string,payload?:unknown){
- const r=await fetch('https://api.paystack.co'+path,{method:payload?'POST':'GET',headers:{Authorization:'Bearer '+c.PAYSTACK_SECRET_KEY,'Content-Type':'application/json'},...(payload?{body:JSON.stringify(payload)}:{}),redirect:'manual',signal:AbortSignal.timeout(20000)});
+ const r=await fetch('https://api.paystack.co'+path,{method:payload?'POST':'GET',headers:{Authorization:'Bearer '+c.PAYSTACK_SECRET_KEY?.trim(),'Content-Type':'application/json'},...(payload?{body:JSON.stringify(payload)}:{}),redirect:'manual',signal:AbortSignal.timeout(20000)});
  if(r.status>=300&&r.status<400)throw Error('Paystack redirect refused');
  const d=await r.json() as {status?:boolean;data?:any};if(!r.ok||d.status!==true||!d.data)throw Error('Paystack request could not be confirmed');return d.data;
 }
@@ -78,7 +87,7 @@ export async function paystackWebhook(req:Request,db:AuthDB,c:PaymentConfig){
  const reader=req.body?.getReader();if(!reader)return json({error:'Missing body'},400);
  const chunks:Uint8Array[]=[];let length=0;while(true){const {done,value}=await reader.read();if(done)break;length+=value.byteLength;if(length>65536){await reader.cancel();return json({error:'Body too large'},413);}chunks.push(value);}
  const raw=new Uint8Array(length);let offset=0;for(const chunk of chunks){raw.set(chunk,offset);offset+=chunk.length;}
- const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(c.PAYSTACK_SECRET_KEY!),{name:'HMAC',hash:'SHA-512'},false,['verify']);
+ const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(c.PAYSTACK_SECRET_KEY!.trim()),{name:'HMAC',hash:'SHA-512'},false,['verify']);
  const sig=Uint8Array.from(signature.match(/../g)!,x=>parseInt(x,16));
  if(!await crypto.subtle.verify('HMAC',key,sig,raw))return json({error:'Invalid signature'},401);
  let event:any;try{event=JSON.parse(new TextDecoder().decode(raw));}catch{return json({error:'Invalid event'},400);}
