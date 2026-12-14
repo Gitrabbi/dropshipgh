@@ -1,6 +1,5 @@
 import {groupSellerLines} from './seller-groups';
 import {body,rate,type AuthDB} from './auth';
-import {cjSync} from './cj-sync';
 import type {CJConfig} from './cj-connection';
 import {testPaymentsEnabled,type PaymentConfig} from './paystack';
 import {eligible,joins,stockStatus,stockQuantity} from './catalogue-eligibility';
@@ -40,29 +39,25 @@ export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentC
  if(d.action!=='preview'&&d.action!=='save'&&d.action!=='place')return json({error:'Invalid action'},400);
  const lines=normalizeCart(d.lines);if(!lines||!valid(d.address_id)||!valid(d.delivery_id))return json({error:'Choose 1–20 distinct cart items, a saved address and a delivery service'},400);
  const address=await db.prepare('SELECT id,label,recipient,phone,region,locality,address,digital_address,revision FROM customer_addresses WHERE id=? AND user_id=?').bind(d.address_id,user).first<Address>();
- const pendingDelivery=d.delivery_id==='request-review';
+ if(d.delivery_id==='request-review')return json({error:'Choose a configured delivery method before payment. Contact the store if your area is not covered.'},409);
+ const pendingDelivery=false;
  const delivery=pendingDelivery&&address?{id:'request-review',name:'Delivery quotation required',region:address.region,locality:address.locality,method:'delivery',fee_pesewas:0,min_days:0,max_days:0,pickup_address:'',revision:0}:await db.prepare('SELECT id,name,region,locality,method,fee_pesewas,min_days,max_days,pickup_address,revision FROM gh_delivery_options WHERE id=? AND active=1').bind(d.delivery_id).first<Delivery>();
  if(!address||!delivery||address.region!==delivery.region||(delivery.method==='delivery'&&address.locality.trim().toLowerCase()!==delivery.locality.trim().toLowerCase()))return json({error:'Select an active service matching your saved address region and locality'},409);
- // Refresh at most two stale imported products per preview, using the existing paced supplier transport.
- if(d.action==='preview'&&config.CJ_ENABLED==='true'){
- try{
- const candidates=await db.prepare("SELECT DISTINCT i.id,d.revision"+joins+"JOIN cj_published_offers po ON po.offer_id=o.id JOIN product_imports i ON i.id=po.import_id JOIN cj_import_details d ON d.import_id=i.id LEFT JOIN cj_supplier_sync ss ON ss.import_id=i.id WHERE "+eligible+" AND o.id IN ("+lines.map(()=>'?').join(',')+") AND (ss.import_id IS NULL OR ss.snapshot_revision<>d.revision OR ss.checked_at<datetime('now','-6 hours')) LIMIT 2").bind(...lines.map(l=>l.offerId)).all<{id:string;revision:number}>();
- for(const candidate of candidates.results){
- if(!await rate(db,'cj:checkout:global',20)||!await rate(db,'cj:checkout:import:'+candidate.id,1))break;
- const path='/api/admin/product-imports/'+candidate.id+'/supplier-sync';
- try{const response=await cjSync(new Request('https://dropshipgh.com'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:candidate.revision})}),db,config,path,user,true);if(!response.ok)break;}catch{break;}
- }
- }catch{console.warn('CHECKOUT_SUPPLIER_REFRESH_FAILED');}
- }
+ // Supplier monitoring runs independently of customer checkout.
  const rows=await db.prepare("SELECT p.slug,p.name,v.label,s.id AS seller_id,s.name AS seller_name,o.id AS offer_id,o.price_pesewas,("+stockStatus+") AS stock_status,("+stockQuantity+") AS stock_quantity,o.source_region,(SELECT json_extract(e.inputs_json,'$.local_delivery') FROM cj_published_offers po JOIN cj_variant_pricing e ON e.import_id=po.import_id AND e.external_variant_id=po.external_variant_id WHERE po.offer_id=o.id) AS local_allowance"+joins+"WHERE "+eligible+" AND o.id IN ("+lines.map(()=>'?').join(',')+")").bind(...lines.map(l=>l.offerId)).all<Offer>();
  const items=lines.map(l=>{const o=rows.results.find(x=>x.offer_id===l.offerId&&x.slug===l.slug);return { ...l,name:o?.name||l.slug,seller_id:o?.seller_id||'',seller_name:o?.seller_name||'',label:o?.label||'',unit_pesewas:o?.price_pesewas??null,line_pesewas:o?o.price_pesewas*l.quantity:null,stock:o?.stock_status||'unavailable',stock_quantity:o?.stock_quantity??null,source_region:o?.source_region||'',local_allowance:o?.local_allowance??null,blocker:orderBlocker(o,l.quantity),fulfilment_review:!!o&&o.stock_status!=='in_stock'};});
  const subtotal=items.reduce((n,x)=>n+(x.line_pesewas??0),0);
  // Domestic delivery is charged once per seller shipment. Imported offers with
  // embedded local allowances need review rather than a duplicate charge.
  const groups=groupSellerLines(items);
- const pendingCharges=pendingDelivery||items.some(x=>x.local_allowance!==null&&x.local_allowance!==0);
- const local=pendingCharges?0:delivery.fee_pesewas*groups.length;
- if(!pendingCharges)for(const group of groups)group.delivery_pesewas=delivery.fee_pesewas;
+ const pendingCharges=false;
+ // Apply the configured charge per shipment, crediting any delivery allowance
+ // already included in the published item prices (never charge it twice).
+ for(const group of groups){
+ const included=group.items.reduce((n,i)=>n+Math.max(0,i.local_allowance??0)*i.quantity,0);
+ group.delivery_pesewas=Math.max(0,delivery.fee_pesewas-included);
+ }
+ const local=groups.reduce((n,g)=>n+(g.delivery_pesewas??0),0);
  const total=subtotal+local;
  if(!Number.isSafeInteger(total)||total>100000000000000)return json({error:'Cart exceeds supported monetary range'},400);
  const blockers=items.filter(x=>x.blocker).map(x=>x.name+': '+x.blocker);
@@ -74,11 +69,12 @@ export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentC
  const snapshot={items,seller_groups:groups,address,delivery,checkout_path:standard?'standard':'quotation',order_request:!standard,subtotal_pesewas:subtotal,local_delivery_pesewas:local,estimated_total_pesewas:total,local_delivery_pending:pendingCharges,blockers,payment_enabled:standard&&testPaymentsEnabled(config),test_fulfilment_review:items.some(x=>x.fulfilment_review||x.source_region!=='local'),checkout_version:2};
  const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(snapshot)))),x=>x.toString(16).padStart(2,'0')).join('');
  if(d.action==='preview')return json({...snapshot,fingerprint});
- if(d.action==='place'&&(!standard||!testPaymentsEnabled(config)))return json({error:'Direct test checkout unavailable; request a quotation or enable test payments'},409);
+ if(d.action==='place'&&!standard)return json({error:'Order total is outside the supported payment range'},409);
+ if(d.action==='place'&&!testPaymentsEnabled(config))return json({error:'Paystack test payments are not configured. Please contact the store.'},503);
  if(d.confirm!==true||d.fingerprint!==fingerprint||!valid(d.request_key))return json({error:'Review the latest checkout estimate before saving'},409);
  const id=crypto.randomUUID(),expires=Math.floor(Date.now()/1000)+86400;
  // Drafts are non-binding snapshots, never inventory reservations or payable orders.
- const saved=await db.prepare("INSERT INTO checkout_preparations(id,customer_id,request_key,snapshot_json,subtotal_pesewas,local_delivery_pesewas,estimated_total_pesewas,expires_at) SELECT ?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM checkout_preparations WHERE customer_id=? AND status='draft' AND expires_at>?)<20 ON CONFLICT(customer_id,request_key) DO NOTHING RETURNING id").bind(id,user,d.request_key,JSON.stringify(snapshot),subtotal,local,total,expires,user,Math.floor(Date.now()/1000)).first<{id:string}>();
+ const saved=await db.prepare("INSERT INTO checkout_preparations(id,customer_id,request_key,snapshot_json,subtotal_pesewas,local_delivery_pesewas,estimated_total_pesewas,expires_at) SELECT ?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM checkout_preparations WHERE customer_id=? AND status='draft' AND expires_at>? AND NOT EXISTS(SELECT 1 FROM payment_quotes q JOIN payment_transactions t ON t.quote_id=q.id WHERE q.checkout_id=checkout_preparations.id AND t.status='paid'))<20 ON CONFLICT(customer_id,request_key) DO NOTHING RETURNING id").bind(id,user,d.request_key,JSON.stringify(snapshot),subtotal,local,total,expires,user,Math.floor(Date.now()/1000)).first<{id:string}>();
  if(saved){if(d.action==='place'){const quote=await standardQuote(db,saved.id,user,total);return quote?json({id:saved.id,quote_id:quote,status:'payment_ready',order_id:await retailOrderNumber(db,saved.id),amount_pesewas:total},201):json({error:'Checkout saved but payment quote unavailable. Retry with the same checkout request.'},409);}return json({id:saved.id,status:'draft',order_request:true,expires_at:expires,payment_enabled:false},201);}
  const old=await db.prepare('SELECT id,status,expires_at,snapshot_json FROM checkout_preparations WHERE customer_id=? AND request_key=?').bind(user,d.request_key).first<{id:string;status:string;expires_at:number;snapshot_json:string}>();
  if(d.action==='place'&&old&&old.snapshot_json===JSON.stringify(snapshot)&&old.status==='draft'&&old.expires_at>Math.floor(Date.now()/1000)){const quote=await standardQuote(db,old.id,user,total);return quote?json({id:old.id,quote_id:quote,status:'payment_ready',order_id:await retailOrderNumber(db,old.id),amount_pesewas:total}):json({error:'Checkout quote unavailable'},409);}
