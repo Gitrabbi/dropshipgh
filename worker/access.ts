@@ -1,3 +1,4 @@
+import {refreshAvailability} from './availability';
 import {launchReadiness} from './launch-readiness';
 import {businessDashboard} from './business-dashboard';
 import {businessResale} from './business-resale';
@@ -67,6 +68,10 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  if(path==='/api/admin/launch-readiness'){
  if(!permitted(p,'admin:overview'))return json({error:'Forbidden'},403);
  return launchReadiness(request,db,cjConfig);
+ }
+ if(path==='/api/account/availability'){
+ if(!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Verified customer account required'},403);
+ return refreshAvailability(request,db,cjConfig,p.user.id);
  }
  if(path==='/api/account/business-dashboard'){
  if(!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Verified customer account required'},403);

@@ -16,7 +16,7 @@ test('catalogue only exposes eligible offers and products',async()=>{const {db,e
 test('database errors fail closed without exposing SQL',async()=>{const {db,env}=fixture();db.close();const response=await req(env,'/api/health');assert.equal(response.status,503);assert.deepEqual(await response.json(),{error:'Service temporarily unavailable'});});
 
 test('live filters match individual offers, sort and paginate without leaking unverified prices',async()=>{const {db,env}=fixture();try{
- db.exec("UPDATE supplier_offers SET stock_status='in_stock',delivery_min_days=1,delivery_max_days=3 WHERE id='a'; INSERT INTO supplier_offers(id,supplier_id,variant_id,supplier_sku,dispatch_country,source_region,price_pesewas,status,verified_at,stock_status,delivery_min_days,delivery_max_days) VALUES ('d','s','v','S4','CN','international',50,'active',CURRENT_TIMESTAMP,'on_request',10,20);");
+ db.exec("UPDATE supplier_offers SET stock_status='in_stock',stock_quantity=5,delivery_min_days=1,delivery_max_days=3 WHERE id='a'; INSERT INTO supplier_offers(id,supplier_id,variant_id,supplier_sku,dispatch_country,source_region,price_pesewas,status,verified_at,stock_status,delivery_min_days,delivery_max_days) VALUES ('d','s','v','S4','CN','international',50,'active',CURRENT_TIMESTAMP,'on_request',10,20);");
  const list=async q=>(await (await req(env,'/api/products?'+q)).json()).data;
  assert.equal((await list(''))[0].from_price_pesewas,50);
  assert.equal((await list('region=local&stock=in_stock&delivery=7'))[0].from_price_pesewas,100);
@@ -33,3 +33,15 @@ test('live filters match individual offers, sort and paginate without leaking un
  assert.equal((await list('')).length,0);
  assert.equal((await req(env,'/api/products/speaker')).status,404);
 }finally{db.close();}});
+
+test('manual stock requires positive confirmed quantity and exposes a reason',async()=>{const {db,env}=fixture();try{
+ db.exec("UPDATE supplier_offers SET stock_status='in_stock',stock_quantity=NULL WHERE id='a'");
+ const detail=async()=>(await (await req(env,'/api/products/speaker')).json()).data.offers[0];
+ assert.equal((await detail()).stock_status,'unknown');
+ assert.equal((await detail()).availability_reason,'unconfirmed');
+ db.exec("UPDATE supplier_offers SET stock_quantity=5 WHERE id='a'");
+ assert.equal((await detail()).stock_status,'in_stock');
+ assert.equal((await detail()).availability_reason,'available');
+ db.exec("UPDATE supplier_offers SET stock_status='out_of_stock',stock_quantity=0 WHERE id='a'");
+ assert.equal((await detail()).availability_reason,'out_of_stock');
+ }finally{db.close();}});
