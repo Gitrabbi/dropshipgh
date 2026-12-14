@@ -17,6 +17,9 @@ export function orderBlocker(o:Pick<Offer,'stock_status'|'stock_quantity'>|undef
  if(!['in_stock','unknown','on_request'].includes(o.stock_status))return 'Offer unavailable';
  return null;
 }
+export function shipmentCharge(fee:number,items:{local_allowance:number|null;quantity:number}[]){
+ return Math.max(0,fee-items.reduce((n,i)=>n+Math.max(0,i.local_allowance??0)*i.quantity,0));
+}
 export function normalizeCart(raw:unknown):Line[]|null{
  if(!Array.isArray(raw)||raw.length<1||raw.length>20)return null;
  const seen=new Set<string>(),lines:Line[]=[];
@@ -52,8 +55,7 @@ export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentC
  // Apply the configured charge per shipment, crediting any delivery allowance
  // already included in the published item prices (never charge it twice).
  for(const group of groups){
- const included=group.items.reduce((n,i)=>n+Math.max(0,i.local_allowance??0)*i.quantity,0);
- group.delivery_pesewas=Math.max(0,delivery.fee_pesewas-included);
+ group.delivery_pesewas=shipmentCharge(delivery.fee_pesewas,group.items);
  }
  const local=groups.reduce((n,g)=>n+(g.delivery_pesewas??0),0);
  const total=subtotal+local;
