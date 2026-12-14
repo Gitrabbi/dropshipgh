@@ -40,17 +40,15 @@ export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentC
  const lines=normalizeCart(d.lines);if(!lines||!valid(d.address_id)||!valid(d.delivery_id))return json({error:'Choose 1–20 distinct cart items, a saved address and a delivery service'},400);
  const address=await db.prepare('SELECT id,label,recipient,phone,region,locality,address,digital_address,revision FROM customer_addresses WHERE id=? AND user_id=?').bind(d.address_id,user).first<Address>();
  if(d.delivery_id==='request-review')return json({error:'Choose a configured delivery method before payment. Contact the store if your area is not covered.'},409);
- const pendingDelivery=false;
- const delivery=pendingDelivery&&address?{id:'request-review',name:'Delivery quotation required',region:address.region,locality:address.locality,method:'delivery',fee_pesewas:0,min_days:0,max_days:0,pickup_address:'',revision:0}:await db.prepare('SELECT id,name,region,locality,method,fee_pesewas,min_days,max_days,pickup_address,revision FROM gh_delivery_options WHERE id=? AND active=1').bind(d.delivery_id).first<Delivery>();
+ const delivery=await db.prepare('SELECT id,name,region,locality,method,fee_pesewas,min_days,max_days,pickup_address,revision FROM gh_delivery_options WHERE id=? AND active=1').bind(d.delivery_id).first<Delivery>();
  if(!address||!delivery||address.region!==delivery.region||(delivery.method==='delivery'&&address.locality.trim().toLowerCase()!==delivery.locality.trim().toLowerCase()))return json({error:'Select an active service matching your saved address region and locality'},409);
  // Supplier monitoring runs independently of customer checkout.
  const rows=await db.prepare("SELECT p.slug,p.name,v.label,s.id AS seller_id,s.name AS seller_name,o.id AS offer_id,o.price_pesewas,("+stockStatus+") AS stock_status,("+stockQuantity+") AS stock_quantity,o.source_region,(SELECT json_extract(e.inputs_json,'$.local_delivery') FROM cj_published_offers po JOIN cj_variant_pricing e ON e.import_id=po.import_id AND e.external_variant_id=po.external_variant_id WHERE po.offer_id=o.id) AS local_allowance"+joins+"WHERE "+eligible+" AND o.id IN ("+lines.map(()=>'?').join(',')+")").bind(...lines.map(l=>l.offerId)).all<Offer>();
  const items=lines.map(l=>{const o=rows.results.find(x=>x.offer_id===l.offerId&&x.slug===l.slug);return { ...l,name:o?.name||l.slug,seller_id:o?.seller_id||'',seller_name:o?.seller_name||'',label:o?.label||'',unit_pesewas:o?.price_pesewas??null,line_pesewas:o?o.price_pesewas*l.quantity:null,stock:o?.stock_status||'unavailable',stock_quantity:o?.stock_quantity??null,source_region:o?.source_region||'',local_allowance:o?.local_allowance??null,blocker:orderBlocker(o,l.quantity),fulfilment_review:!!o&&o.stock_status!=='in_stock'};});
  const subtotal=items.reduce((n,x)=>n+(x.line_pesewas??0),0);
- // Domestic delivery is charged once per seller shipment. Imported offers with
- // embedded local allowances need review rather than a duplicate charge.
+ // Domestic delivery uses configured shipment charges, net of embedded allowances.
  const groups=groupSellerLines(items);
- const pendingCharges=false;
+
  // Apply the configured charge per shipment, crediting any delivery allowance
  // already included in the published item prices (never charge it twice).
  for(const group of groups){
@@ -62,11 +60,11 @@ export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentC
  if(!Number.isSafeInteger(total)||total>100000000000000)return json({error:'Cart exceeds supported monetary range'},400);
  const blockers=items.filter(x=>x.blocker).map(x=>x.name+': '+x.blocker);
  if(blockers.length)return json({error:'Some items can no longer be ordered. Update your cart.',blockers},409);
- if(pendingCharges)blockers.push('Delivery charges require confirmation before payment.');
+
  // Only test payments are supported. Unconfirmed/international stock remains
  // subject to post-payment fulfilment review under the existing DB integrity guard.
- const standard=!pendingCharges&&total>0&&total<=100000000000;
- const snapshot={items,seller_groups:groups,address,delivery,checkout_path:standard?'standard':'quotation',order_request:!standard,subtotal_pesewas:subtotal,local_delivery_pesewas:local,estimated_total_pesewas:total,local_delivery_pending:pendingCharges,blockers,payment_enabled:standard&&testPaymentsEnabled(config),test_fulfilment_review:items.some(x=>x.fulfilment_review||x.source_region!=='local'),checkout_version:2};
+ const standard=total>0&&total<=100000000000;
+ const snapshot={items,seller_groups:groups,address,delivery,checkout_path:standard?'standard':'quotation',order_request:!standard,subtotal_pesewas:subtotal,local_delivery_pesewas:local,estimated_total_pesewas:total,local_delivery_pending:false,blockers,payment_enabled:standard&&testPaymentsEnabled(config),test_fulfilment_review:items.some(x=>x.fulfilment_review||x.source_region!=='local'),checkout_version:2};
  const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(snapshot)))),x=>x.toString(16).padStart(2,'0')).join('');
  if(d.action==='preview')return json({...snapshot,fingerprint});
  if(d.action==='place'&&!standard)return json({error:'Order total is outside the supported payment range'},409);
