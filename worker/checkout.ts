@@ -57,24 +57,21 @@ export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentC
  const rows=await db.prepare("SELECT p.slug,p.name,v.label,s.id AS seller_id,s.name AS seller_name,o.id AS offer_id,o.price_pesewas,("+stockStatus+") AS stock_status,("+stockQuantity+") AS stock_quantity,o.source_region,(SELECT json_extract(e.inputs_json,'$.local_delivery') FROM cj_published_offers po JOIN cj_variant_pricing e ON e.import_id=po.import_id AND e.external_variant_id=po.external_variant_id WHERE po.offer_id=o.id) AS local_allowance"+joins+"WHERE "+eligible+" AND o.id IN ("+lines.map(()=>'?').join(',')+")").bind(...lines.map(l=>l.offerId)).all<Offer>();
  const items=lines.map(l=>{const o=rows.results.find(x=>x.offer_id===l.offerId&&x.slug===l.slug);return { ...l,name:o?.name||l.slug,seller_id:o?.seller_id||'',seller_name:o?.seller_name||'',label:o?.label||'',unit_pesewas:o?.price_pesewas??null,line_pesewas:o?o.price_pesewas*l.quantity:null,stock:o?.stock_status||'unavailable',stock_quantity:o?.stock_quantity??null,source_region:o?.source_region||'',local_allowance:o?.local_allowance??null,blocker:orderBlocker(o,l.quantity),fulfilment_review:!!o&&o.stock_status!=='in_stock'};});
  const subtotal=items.reduce((n,x)=>n+(x.line_pesewas??0),0);
- // International freight and other allowances already embedded in catalogue prices are never added again.
- // Unknown local allowance (manual offers) or nonzero embedded allowance needs human review.
+ // Domestic delivery is charged once per seller shipment. Imported offers with
+ // embedded local allowances need review rather than a duplicate charge.
  const groups=groupSellerLines(items);
- const multiple=groups.length>1;
- const fulfilmentReview=items.some(x=>x.fulfilment_review);
- const review=fulfilmentReview||multiple||pendingDelivery||items.some(x=>x.source_region!=='local'||(x.local_allowance!==null&&x.local_allowance!==0));
- const local=review?0:delivery.fee_pesewas;
- if(!review&&groups.length===1)groups[0].delivery_pesewas=local;
+ const pendingCharges=pendingDelivery||items.some(x=>x.local_allowance!==null&&x.local_allowance!==0);
+ const local=pendingCharges?0:delivery.fee_pesewas*groups.length;
+ if(!pendingCharges)for(const group of groups)group.delivery_pesewas=delivery.fee_pesewas;
  const total=subtotal+local;
  if(!Number.isSafeInteger(total)||total>100000000000000)return json({error:'Cart exceeds supported monetary range'},400);
  const blockers=items.filter(x=>x.blocker).map(x=>x.name+': '+x.blocker);
- if(pendingDelivery)blockers.push('No delivery price or date confirmed. Administrator must arrange delivery and review the final quotation.');
- if(multiple)blockers.push('Multiple seller shipments require individual delivery charges and dates to be reviewed before payment.');
- if(fulfilmentReview)blockers.push('We will confirm fulfilment and final charges before requesting payment.');
- if(review&&!multiple&&!fulfilmentReview)blockers.push('Review international freight, taxes and any embedded local delivery allowance before payment; local charge is not added yet.');
- if(items.some(x=>x.blocker))return json({error:'Cart contains unavailable items. Remove them or request sourcing separately.',blockers},409);
- const standard= !review&&!blockers.length&&items.every(x=>x.stock==='in_stock'&&x.stock_quantity!==null&&x.stock_quantity>=x.quantity)&&total>0&&total<=100000000000;
- const snapshot={items,seller_groups:groups,address,delivery,checkout_path:standard?'standard':'quotation',order_request:!standard,subtotal_pesewas:subtotal,local_delivery_pesewas:local,estimated_total_pesewas:total,local_delivery_pending:review,blockers,payment_enabled:standard&&testPaymentsEnabled(config)};
+ if(blockers.length)return json({error:'Some items can no longer be ordered. Update your cart.',blockers},409);
+ if(pendingCharges)blockers.push('Delivery charges require confirmation before payment.');
+ // Only test payments are supported. Unconfirmed/international stock remains
+ // subject to post-payment fulfilment review under the existing DB integrity guard.
+ const standard=!pendingCharges&&total>0&&total<=100000000000;
+ const snapshot={items,seller_groups:groups,address,delivery,checkout_path:standard?'standard':'quotation',order_request:!standard,subtotal_pesewas:subtotal,local_delivery_pesewas:local,estimated_total_pesewas:total,local_delivery_pending:pendingCharges,blockers,payment_enabled:standard&&testPaymentsEnabled(config),test_fulfilment_review:items.some(x=>x.fulfilment_review||x.source_region!=='local'),checkout_version:2};
  const fingerprint=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(snapshot)))),x=>x.toString(16).padStart(2,'0')).join('');
  if(d.action==='preview')return json({...snapshot,fingerprint});
  if(d.action==='place'&&(!standard||!testPaymentsEnabled(config)))return json({error:'Direct test checkout unavailable; request a quotation or enable test payments'},409);
@@ -90,6 +87,6 @@ export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentC
 
 async function standardQuote(db:AuthDB,checkoutId:string,user:string,total:number){
  const id=crypto.randomUUID(),time=Math.floor(Date.now()/1000);
- await db.batch([db.prepare("INSERT INTO payment_quotes(id,checkout_id,customer_id,amount_pesewas,review_note,approved_by,expires_at) SELECT ?,id,customer_id,?,'Automatic standard checkout: local stocked items and configured delivery','system:standard',MIN(expires_at,?) FROM checkout_preparations WHERE id=? AND customer_id=? AND status='draft' AND expires_at>? ON CONFLICT(checkout_id) DO NOTHING").bind(id,total,time+3600,checkoutId,user,time),db.prepare("INSERT INTO standard_checkout_quotes(quote_id) SELECT id FROM payment_quotes WHERE id=? ON CONFLICT DO NOTHING").bind(id)]);
+ await db.batch([db.prepare("INSERT INTO payment_quotes(id,checkout_id,customer_id,amount_pesewas,review_note,approved_by,expires_at) SELECT ?,id,customer_id,?,'Automatic storefront test checkout: published offers and configured delivery','system:standard',MIN(expires_at,?) FROM checkout_preparations WHERE id=? AND customer_id=? AND status='draft' AND expires_at>? ON CONFLICT(checkout_id) DO NOTHING").bind(id,total,time+3600,checkoutId,user,time),db.prepare("INSERT INTO standard_checkout_quotes(quote_id) SELECT id FROM payment_quotes WHERE id=? ON CONFLICT DO NOTHING").bind(id)]);
  const q=await db.prepare('SELECT q.id FROM payment_quotes q JOIN standard_checkout_quotes s ON s.quote_id=q.id WHERE q.checkout_id=? AND q.customer_id=? AND q.amount_pesewas=? AND q.expires_at>?').bind(checkoutId,user,total,time).first<{id:string}>();return q?.id;
 }
