@@ -1,5 +1,5 @@
 import {type AuthDB} from './auth';
-import {testPaymentsEnabled,type PaymentConfig} from './paystack';
+import {testPaymentsEnabled,testPaymentStatus,type PaymentConfig} from './paystack';
 import {emailStatus,type EmailConfig} from './transactional-email';
 type Check={id:string;label:string;status:'pass'|'blocker'|'manual';detail:string};
 export async function launchReadiness(req:Request,db:AuthDB,config:PaymentConfig&EmailConfig){
@@ -13,7 +13,7 @@ export async function launchReadiness(req:Request,db:AuthDB,config:PaymentConfig
  await probe('holds','Active hold coverage',"SELECT count(*) AS n FROM (SELECT h.offer_id,sum(h.quantity) AS units FROM marketplace_active_test_holds h GROUP BY h.offer_id) h JOIN supplier_offers o ON o.id=h.offer_id WHERE o.stock_quantity IS NULL OR o.stock_quantity<h.units OR o.stock_status<>'in_stock'",'Offers with insufficient stock for test holds');
  const email=emailStatus(config);
  checks.push({id:'email',label:'Transactional email configuration',status:email.configured?'manual':'blocker',detail:email.configured?'Configured; verify real delivery and password recovery manually':'Email provider configuration incomplete'});
- checks.push({id:'test_paystack',label:'Paystack test configuration',status:testPaymentsEnabled(config)?'pass':'blocker',detail:testPaymentsEnabled(config)?'Test key and flag configured; provider connectivity not verified':'Test payments unavailable; do not use a live key'});
+ checks.push({id:'test_paystack',label:'Paystack test configuration',status:testPaymentsEnabled(config)?'pass':'blocker',detail:({configured:'Test key and flag configured; provider connectivity not verified',disabled:'Set PAYSTACK_ENABLED to true in the deployed Worker runtime.',missing_key:'Set the PAYSTACK_SECRET_KEY runtime secret to your Paystack test secret key.',invalid_key:'PAYSTACK_SECRET_KEY is not a valid test secret key; use the sk_test_ key, not a public key.',live_key_refused:'Live Paystack key refused. Use a test secret key.'})[testPaymentStatus(config)]});
  for(const [id,label,detail] of [
  ['live_inventory','Live inventory and payment lifecycle','Physical stock deduction, reservation expiry and late-payment resolution remain unimplemented for live commerce.'],
  ['refunds','Refunds and chargebacks','Provider-backed refund, dispute and financial reconciliation workflows are not implemented.'],
