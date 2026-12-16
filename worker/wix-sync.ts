@@ -5,7 +5,7 @@ const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,header
 type Row={id:string;name:string;description:string;sku:string;price_pesewas:number;variant_count:number;offer_count:number;options_json:string};
 const select="SELECT p.id,p.name,p.description,v.sku,o.price_pesewas,v.options_json,(SELECT count(*) FROM product_variants vv WHERE vv.product_id=p.id AND vv.active=1) variant_count,(SELECT count(*) FROM supplier_offers oo JOIN product_variants vv ON vv.id=oo.variant_id WHERE vv.product_id=p.id AND vv.active=1 AND oo.status='active') offer_count"+joins+" WHERE "+eligible;
 export function draftPayload(row:Row){
- if(row.variant_count!==1||row.offer_count!==1||!row.name||!row.sku||!Number.isSafeInteger(row.price_pesewas)||row.price_pesewas<=0||Object.keys(JSON.parse(row.options_json)).length)return null;
+ if(row.variant_count!==1||row.offer_count!==1||!row.name||!row.sku||!Number.isSafeInteger(row.price_pesewas)||row.price_pesewas<=0||!/^\s*\{\s*\}\s*$/.test(row.options_json))return null;
  return {product:{name:row.name,plainDescription:row.description.replace(/<[^>]*>/g,' '),productType:'PHYSICAL',physicalProperties:{},visible:false,visibleInPos:false,variantsInfo:{variants:[{sku:row.sku,price:{actualPrice:{amount:(row.price_pesewas/100).toFixed(2)}},physicalProperties:{},visible:false}]}}};
 }
 async function wix(c:WixConfig,path:string,payload:unknown){
@@ -36,7 +36,7 @@ export async function wixSync(req:Request,db:AuthDB,c:WixConfig,actor:string){
  try{
  const result=await wix(c,'/stores/v3/products',payload);const p=result.product;
  if(typeof p?.id==='string')id=p.id;
- if(!id||p.visible!==false||p.name!==row.name)throw Error('Creation response requires review');
+ if(!id||p.visible!==false||p.name!==row.name||!Array.isArray(p.variantsInfo?.variants)||p.variantsInfo.variants.length!==1||p.variantsInfo.variants[0].sku!==row.sku||Number(p.variantsInfo.variants[0].price?.actualPrice?.amount)!==row.price_pesewas/100)throw Error('Creation response requires review');
  await db.prepare("UPDATE wix_draft_sync SET state='created',wix_product_id=?,detail='Hidden draft created; inventory and media not transferred',updated_at=CURRENT_TIMESTAMP WHERE site_id=? AND product_id=?").bind(id,site,row.id).run();
  return json({ok:true,wix_product_id:id},201);
  }catch(e){
