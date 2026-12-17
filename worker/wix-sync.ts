@@ -31,9 +31,17 @@ async function prepare(db:AuthDB,p:Product){
  const fingerprint=d.payload?Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(d.payload)))),x=>x.toString(16).padStart(2,'0')).join(''):null;
  return {...p,variants,reason:d.reason,eligible:!!d.payload,payload:d.payload,fingerprint};
 }
+export function wixFailure(status:number,data:unknown,requestId:string|null){
+ const d=data as any;
+ // Only structured validation paths and symbolic codes; never echo provider messages or request values.
+ const clean=(v:unknown)=>typeof v==='string'&&/^[A-Za-z0-9_.\[\]-]{1,120}$/.test(v)?v:'';
+ const fields=Array.isArray(d?.details?.validationError?.fieldViolations)?d.details.validationError.fieldViolations.slice(0,8).map((x:any)=>[clean(x.field),clean(x.ruleName)].filter(Boolean).join(':')).filter(Boolean):[];
+ const code=clean(d?.details?.applicationError?.code)||clean(d?.code);
+ return ['Wix HTTP '+status,code,...fields,requestId&&clean(requestId)?'request '+clean(requestId):''].filter(Boolean).join(' · ');
+}
 async function wix(c:WixConfig,path:string,payload:unknown){
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
- try{const res=await fetch('https://www.wixapis.com'+path,{method:'POST',headers:{Authorization:c.WIX_API_KEY!.trim(),'wix-site-id':c.WIX_SITE_ID!.trim(),'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(payload),redirect:'manual',signal:controller.signal});if(!res.ok)throw Error('Wix HTTP '+res.status);return await res.json() as any;}finally{clearTimeout(timer);}
+ try{const res=await fetch('https://www.wixapis.com'+path,{method:'POST',headers:{Authorization:c.WIX_API_KEY!.trim(),'wix-site-id':c.WIX_SITE_ID!.trim(),'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(payload),redirect:'manual',signal:controller.signal});if(!res.ok){let data:unknown=null;try{data=await res.json();}catch{}throw Error(wixFailure(res.status,data,res.headers.get('x-wix-request-id')));}return await res.json() as any;}finally{clearTimeout(timer);}
 }
 export async function wixSync(req:Request,db:AuthDB,c:WixConfig,actor:string){
  const site=c.WIX_SITE_ID?.trim()||'';
@@ -56,7 +64,7 @@ export async function wixSync(req:Request,db:AuthDB,c:WixConfig,actor:string){
  const row=await prepare(db,product),payload=row.payload;
  if(!payload)return json({error:row.reason},409);
  if(d.fingerprint!==row.fingerprint)return json({error:'Product or price changed. Refresh and review again.'},409);
- const claimed=await db.prepare("INSERT INTO wix_draft_sync(site_id,product_id,state,snapshot_json,actor_id) VALUES (?,?,'pending',?,?) ON CONFLICT(site_id,product_id) DO NOTHING RETURNING product_id").bind(site,row.id,JSON.stringify(payload),actor).first();
+ const claimed=await db.prepare("INSERT INTO wix_draft_sync(site_id,product_id,state,snapshot_json,actor_id) VALUES (?,?,'pending',?,?) ON CONFLICT(site_id,product_id) DO UPDATE SET state='pending',snapshot_json=excluded.snapshot_json,actor_id=excluded.actor_id,detail='',updated_at=CURRENT_TIMESTAMP WHERE wix_draft_sync.state='review_required' AND wix_draft_sync.wix_product_id IS NULL AND (wix_draft_sync.detail='Wix HTTP 400' OR wix_draft_sync.detail LIKE 'Wix HTTP 400 · %') RETURNING product_id").bind(site,row.id,JSON.stringify(payload),actor).first();
  if(!claimed)return json({error:'Already exported or awaiting reconciliation. No duplicate request sent.'},409);
  let id:string|null=null;
  try{
@@ -66,7 +74,7 @@ export async function wixSync(req:Request,db:AuthDB,c:WixConfig,actor:string){
  await db.prepare("UPDATE wix_draft_sync SET state='created',wix_product_id=?,detail='Hidden draft created; inventory and media not transferred',updated_at=CURRENT_TIMESTAMP WHERE site_id=? AND product_id=?").bind(id,site,row.id).run();
  return json({ok:true,wix_product_id:id},201);
  }catch(e){
- const detail=e instanceof Error&&/^Wix HTTP [0-9]{3}$/.test(e.message)?e.message:'Outcome uncertain; check Wix before any retry';
+ const detail=e instanceof Error&&/^Wix HTTP [0-9]{3}(?: · |$)/.test(e.message)?e.message:'Outcome uncertain; check Wix before any retry';
  await db.prepare("UPDATE wix_draft_sync SET state='review_required',wix_product_id=?,detail=?,updated_at=CURRENT_TIMESTAMP WHERE site_id=? AND product_id=?").bind(id,detail,site,row.id).run();
  return json({error:detail},502);
  }
