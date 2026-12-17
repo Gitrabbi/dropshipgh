@@ -1,3 +1,4 @@
+import {wixOrderAudit} from './wix-order-audit';
 import {wixSync} from './wix-sync';
 import {wixConnection,type WixConfig} from './wix-connection';
 import {retailOrders} from './retail-orders';
@@ -67,6 +68,10 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  const admin=path.startsWith('/api/admin/');
  if(admin?!permitted(p,'admin:overview'):!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Forbidden'},403);
  return resellerQuotes(request,db,path,p.user.id,admin,sourcingEnabled);
+ }
+ if(path==='/api/admin/wix-order-audit'){
+ if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
+ return wixOrderAudit(request,db,cjConfig,p.user.id);
  }
  if(path==='/api/admin/wix-sync'){
  if(!permitted(p,'admin:catalogue:write'))return json({error:'Forbidden'},403);
