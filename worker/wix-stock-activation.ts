@@ -51,3 +51,34 @@ export async function activateWixStock(db:AuthDB,c:WixConfig,actor:string,produc
  return reply({error:detail},409);
  }
 }
+
+ // Never increase stock from the scheduled check. Wix owns order decrements.
+export async function scheduledWixStockGuard(db:AuthDB,c:WixConfig){
+ if(c.WIX_ENABLED?.trim().toLowerCase()!=='true'||!c.WIX_API_KEY||!c.WIX_SITE_ID)return;
+ const site=c.WIX_SITE_ID.trim();
+ const rows=(await db.prepare("SELECT product_id,wix_product_id,allocation_json FROM wix_stock_activations WHERE site_id=? AND state IN ('verified','review_required','pending') AND created_at<=datetime('now','-2 minutes') ORDER BY COALESCE(checked_at,'1970-01-01'),product_id LIMIT 3").bind(site).all<{product_id:string;wix_product_id:string;allocation_json:string}>()).results;
+ for(const row of rows){
+ try{
+ const allocations=JSON.parse(row.allocation_json) as {sku:string;variant_id:string;item_id:string;quantity:number}[];
+ const evidence=await stockEvidence(db,row.product_id);
+ const unavailable=allocations.filter(a=>a.quantity>0&&!evidence.some(e=>e.sku===a.sku&&initialWixQuantity(e.quantity)>0));
+ if(!unavailable.length)continue;
+ const inv=await wix(c,'/stores/v3/inventory-items/query',{query:{filter:{productId:{$in:[row.wix_product_id]}},cursorPaging:{limit:1000}}});
+ if(!Array.isArray(inv.inventoryItems)||inv.pagingMetadata?.cursors?.next)throw Error('Incomplete Wix inventory lookup');
+ const updates=[];
+ for(const a of unavailable){
+ const item=inv.inventoryItems.find((i:any)=>i.id===a.item_id&&i.productId===row.wix_product_id&&i.variantId===a.variant_id);
+ if(!item||typeof item.revision!=='string')throw Error('Mapped Wix inventory item missing');
+ if(item.trackQuantity!==true||item.preorderInfo?.enabled===true||Number(item.quantity)>1)throw Error('Inventory manually changed; review required');
+ if(Number(item.quantity)>0)updates.push({inventoryItem:{id:item.id,revision:item.revision,quantity:0}});
+ }
+ if(updates.length){
+ const result=await wix(c,'/stores/v3/bulk/inventory-items/update',{inventoryItems:updates,reason:'MANUAL',returnEntity:true});
+ if(result.bulkActionMetadata?.totalFailures||!Array.isArray(result.results)||result.results.length!==updates.length||!result.results.every((x:any)=>x.itemMetadata?.success===true&&x.item?.quantity===0))throw Error('Wix stock withdrawal needs review');
+ const detail='Initial stock withdrawn for '+updates.length+' variant(s) with expired or unavailable supplier evidence; no automatic replenishment';
+ await db.prepare('UPDATE wix_stock_activations SET detail=? WHERE site_id=? AND product_id=?').bind(detail,site,row.product_id).run();
+ }
+ }catch(e){const detail='Inventory safety check needs review: '+(e instanceof Error?e.message:'Unknown failure');await db.prepare('UPDATE wix_stock_activations SET detail=? WHERE site_id=? AND product_id=?').bind(detail,site,row.product_id).run();}
+ finally{await db.prepare('UPDATE wix_stock_activations SET checked_at=CURRENT_TIMESTAMP WHERE site_id=? AND product_id=?').bind(site,row.product_id).run();}
+ }
+}
