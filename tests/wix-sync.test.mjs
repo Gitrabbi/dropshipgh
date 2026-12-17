@@ -15,3 +15,5 @@ test('blocks unapproved, ambiguous or duplicate variants',()=>{
  for(const rows of [[{...v,price_pesewas:null}],[v,{...v,sku:'002'}],[v,{...v,sku:'002',options_json:'{"Size":"L"}'}]])assert.equal(sync.buildDraft(p,rows).payload,null);
  assert.equal(sync.buildDraft({...p,status:'draft'},[v]).payload,null);
 });
+
+test('long supplier titles are shortened for Wix only',()=>{const name='Outdoor Protective Combat Boots Steel Toe Cap Attack Shield And Anti-stab Safety Boots Wear-resistant High-top';const result=sync.buildDraft({...p,name},[v]);assert.ok(result.payload.product.name.length<=80);assert.ok(name.startsWith(result.payload.product.name));assert.equal(sync.wixProductName('  Switch PRO  Gamepad  '),'Switch PRO Gamepad');});
