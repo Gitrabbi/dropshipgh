@@ -1,12 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import sync from '../.test-build/worker/wix-sync.js';
-test('pilot exports approved price as hidden physical listing without inventory',()=>{
- const row={id:'p',name:'Bag',description:'Bag',sku:'001',price_pesewas:12550,variant_count:1,offer_count:1,options_json:'{}'};
- const p=sync.draftPayload(row).product;
- assert.equal(p.visible,false);
- assert.equal(p.variantsInfo.variants[0].price.actualPrice.amount,'125.50');
- assert.equal(p.variantsInfo.variants[0].sku,'001');
- assert.equal(p.variantsInfo.variants[0].inventoryItem,undefined);
- for(const change of [{variant_count:2},{offer_count:2},{price_pesewas:0},{options_json:'{"color":"Blue"}'},{options_json:'invalid'}])assert.equal(sync.draftPayload({...row,...change}),null);
+const p={id:'p',name:'Bag',description:'Bag',status:'active'};
+const v={variant_id:'v1',sku:'001',options_json:'{"Color":"Blue"}',price_pesewas:12550};
+test('multi-variant hidden export preserves options, SKUs and prices',()=>{
+ const d=sync.buildDraft(p,[v,{...v,variant_id:'v2',sku:'002',options_json:'{"Color":"Red"}',price_pesewas:15000}]).payload.product;
+ assert.equal(d.visible,false);
+ assert.equal(d.options[0].choicesSettings.choices.length,2);
+ assert.equal(d.variantsInfo.variants[0].price.actualPrice.amount,'125.50');
+ assert.equal(d.variantsInfo.variants[1].sku,'002');
+ assert.equal(d.variantsInfo.variants[0].inventoryItem,undefined);
+});
+test('blocks unapproved, ambiguous or duplicate variants',()=>{
+ for(const rows of [[{...v,price_pesewas:null}],[v,{...v,sku:'002'}],[v,{...v,sku:'002',options_json:'{"Size":"L"}'}]])assert.equal(sync.buildDraft(p,rows).payload,null);
+ assert.equal(sync.buildDraft({...p,status:'draft'},[v]).payload,null);
 });
