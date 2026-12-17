@@ -47,3 +47,32 @@
 @media(max-width:320px){.shopping-grid{grid-template-columns:1fr}}
 
 .checkout-flow{max-width:800px;margin-inline:auto}.checkout-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem;list-style:none;padding:0;margin:1rem 0}.checkout-steps li{padding:.75rem .4rem;text-align:center;border-bottom:3px solid #dce5df;color:#52685c;font-size:.9rem}.checkout-steps li.active{border-color:#176c4d;color:#176c4d;font-weight:600}.checkout-line{display:flex;justify-content:space-between;align-items:start;gap:1rem;padding:.65rem 0;border-bottom:1px solid #dce5df}.checkout-line strong{white-space:nowrap}.checkout-total{font-size:1.2rem}.checkout-flow .primary,.checkout-flow .secondary{min-height:44px}.checkout-flow details{margin-top:1.5rem}.checkout-flow summary{cursor:pointer}
+
+/* Shared control fallback: unclassified action buttons should never resemble plain text. */
+button:not([class]),button[class=""]{display:inline-flex;align-items:center;justify-content:center;gap:.4rem;min-height:44px;padding:.65rem 1rem;border:1px solid #a8c2b3;border-radius:8px;background:#fff;color:#174b37;font-size:.875rem;font-weight:650;line-height:1.35;text-align:center;transition:background .15s,border-color .15s}
+button:not([class]):not(:disabled):hover,button[class=""]:not(:disabled):hover{background:#edf6f0;border-color:#176c4d}
+button:disabled{cursor:not-allowed;opacity:.48}
+button.primary,button.secondary{min-height:44px;line-height:1.35;white-space:normal;text-align:center}
+button.primary:not(:disabled):hover{background:#24563f}
+button.secondary:not(:disabled):hover{background:#edf6f0;border-color:#176c4d}
+.admin-sidebar nav button:not([class]){display:block;background:transparent;border:1px solid transparent;color:inherit;text-align:left;justify-content:flex-start}
+.admin-sidebar nav button:not([class]):not(:disabled):hover{background:#285a43;border-color:transparent}
+.admin-sidebar nav button[aria-current=page]{background:#285a43;color:white}
+.wix-workspace.account-form{width:100%;max-width:100%;gap:1.1rem}
+.wix-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:.6rem}
+.wix-product-list{display:grid;gap:.8rem;min-width:0}
+.wix-product-row{display:grid;gap:.7rem;padding:1rem;border:1px solid #dce5df;border-radius:12px;background:#fff;min-width:0}
+.wix-product-row .wix-select{display:flex;align-items:flex-start;gap:.7rem;line-height:1.4}
+.wix-select input{flex:none;margin:.15rem 0}
+.wix-product-row strong{font-size:1rem;font-weight:750;overflow-wrap:anywhere}
+.wix-product-row details{border-top:1px solid #e6eee8;padding-top:.6rem;font-size:.85rem;overflow-wrap:anywhere}
+.wix-product-row summary{cursor:pointer;color:#176c4d;font-weight:650;padding:.35rem 0}
+.wix-product-row .primary{justify-self:start}
+.wix-meta{font-size:.8rem;color:#52685c;overflow-wrap:anywhere}
+.wix-state{display:inline-flex;justify-self:start;border-radius:6px;padding:.22rem .55rem;font-size:.75rem;font-weight:700;background:#e6f4ec;color:#176c4d}
+.wix-state.review{background:#fff2d8;color:#80540c}
+.wix-state.pending{background:#eef1ef;color:#52685c}
+.wix-feedback{padding:.8rem 1rem;border:1px solid #c9dfd1;background:#f2f8f4;border-radius:8px;font-size:.85rem;overflow-wrap:anywhere}
+.wix-history{display:grid;gap:.5rem;font-size:.8rem;overflow-wrap:anywhere}
+.wix-history p{border-bottom:1px solid #e6eee8;padding:.55rem 0}
+@media(max-width:640px){.wix-toolbar>button{flex:1 1 140px}.wix-product-row .primary{width:100%}.wix-product-row{padding:.85rem}.wix-workspace.account-form{padding:.85rem}.wix-toolbar{gap:.45rem}}
