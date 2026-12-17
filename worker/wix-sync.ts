@@ -2,11 +2,34 @@ import {body,rate,type AuthDB} from './auth';
 import {wixStatus,type WixConfig} from './wix-connection';
 import {eligible,joins} from './catalogue-eligibility';
 const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
-type Row={id:string;name:string;description:string;sku:string;price_pesewas:number;variant_count:number;offer_count:number;options_json:string};
-const select="SELECT p.id,p.name,p.description,v.sku,o.price_pesewas,v.options_json,(SELECT count(*) FROM product_variants vv WHERE vv.product_id=p.id AND vv.active=1) variant_count,(SELECT count(*) FROM supplier_offers oo JOIN product_variants vv ON vv.id=oo.variant_id WHERE vv.product_id=p.id AND vv.active=1 AND oo.status='active') offer_count"+joins+" WHERE "+eligible;
-export function draftPayload(row:Row){
- if(row.variant_count!==1||row.offer_count!==1||!row.name||!row.sku||!Number.isSafeInteger(row.price_pesewas)||row.price_pesewas<=0||!/^\s*\{\s*\}\s*$/.test(row.options_json))return null;
- return {product:{name:row.name,plainDescription:row.description.replace(/<[^>]*>/g,' '),productType:'PHYSICAL',physicalProperties:{},visible:false,visibleInPos:false,variantsInfo:{variants:[{sku:row.sku,price:{actualPrice:{amount:(row.price_pesewas/100).toFixed(2)}},physicalProperties:{},visible:false}]}}};
+type Variant={variant_id:string;sku:string;options_json:string;price_pesewas:number|null};
+type Product={id:string;name:string;description:string;status:string};
+export function buildDraft(p:Product,rows:Variant[]){
+ const fail=(reason:string)=>({reason,payload:null});
+ if(p.status!=='active')return fail('Approve the product for publication first');
+ if(!rows.length||rows.length>100)return fail('Requires 1–100 active variants');
+ const skus=new Set<string>(), combos=new Set<string>(), choices=new Map<string,Set<string>>();
+ const variants=[];let keys:string[]|null=null;
+ for(const v of rows){
+ if(!v.sku||skus.has(v.sku)||!Number.isSafeInteger(v.price_pesewas)||Number(v.price_pesewas)<=0)return fail('Missing approved price, ambiguous supplier offer or duplicate SKU');
+ skus.add(v.sku);let o:Record<string,string>;try{o=JSON.parse(v.options_json);if(!o||typeof o!=='object'||Array.isArray(o)||Object.entries(o).some(([k,x])=>!k.trim()||typeof x!=='string'||!x.trim()))throw Error();}catch{return fail('Invalid variant options');}
+ const names=Object.keys(o).sort();
+ if(keys===null)keys=names;else if(JSON.stringify(keys)!==JSON.stringify(names))return fail('Variants use inconsistent option names');
+ const combo=JSON.stringify(names.map(k=>o[k]));if(combos.has(combo))return fail('Duplicate option combination');combos.add(combo);
+ for(const k of names){if(!choices.has(k))choices.set(k,new Set());choices.get(k)!.add(o[k]);}
+ variants.push({sku:v.sku,price:{actualPrice:{amount:(Number(v.price_pesewas)/100).toFixed(2)}},physicalProperties:{},visible:false,...(names.length?{choices:names.map(k=>({optionChoiceNames:{optionName:k,choiceName:o[k],renderType:'TEXT_CHOICES'}}))}:{})});
+ }
+ if(choices.size>6)return fail('Too many option groups');
+ const combinations=[...choices.values()].reduce((n,s)=>n*s.size,1);
+ if(combinations!==rows.length)return fail('Incomplete option combinations; needs explicit Wix mapping');
+ const options=[...choices].map(([name,values])=>({name,optionRenderType:'TEXT_CHOICES',choicesSettings:{choices:[...values].map(name=>({choiceType:'CHOICE_TEXT',name}))}}));
+ return {reason:'Ready',payload:{product:{name:p.name,plainDescription:p.description.replace(/<[^>]*>/g,' '),productType:'PHYSICAL',physicalProperties:{},visible:false,visibleInPos:false,...(options.length?{options}:{}),variantsInfo:{variants}}}};
+}
+async function prepare(db:AuthDB,p:Product){
+ const variants=(await db.prepare("SELECT v.id AS variant_id,v.sku,v.options_json,(SELECT CASE WHEN COUNT(*)=1 THEN MIN(o.price_pesewas) ELSE NULL END"+joins+" WHERE "+eligible+" AND v.id=outerv.id) AS price_pesewas FROM product_variants outerv JOIN product_variants v ON v.id=outerv.id WHERE outerv.product_id=? AND outerv.active=1 ORDER BY outerv.id LIMIT 101").bind(p.id).all<Variant>()).results;
+ const d=buildDraft(p,variants);
+ const fingerprint=d.payload?Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(d.payload)))),x=>x.toString(16).padStart(2,'0')).join(''):null;
+ return {...p,variants,reason:d.reason,eligible:!!d.payload,payload:d.payload,fingerprint};
 }
 async function wix(c:WixConfig,path:string,payload:unknown){
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
@@ -17,9 +40,10 @@ export async function wixSync(req:Request,db:AuthDB,c:WixConfig,actor:string){
  if(!wixStatus(c).configured)return json({error:'Wix connection is not configured'},409);
  if(req.method==='GET'){
  const u=new URL(req.url),page=Math.max(0,Math.min(10000,Number(u.searchParams.get('page'))||0));
- const rows=await db.prepare(select+" ORDER BY p.id,v.id,o.id LIMIT 51 OFFSET ?").bind(page*50).all<Row>();
+ const rows=await db.prepare("SELECT id,name,description,status FROM products WHERE status<>'archived' ORDER BY name,id LIMIT 21 OFFSET ?").bind(Math.floor(page)*20).all<Product>();
  const history=await db.prepare('SELECT product_id,wix_product_id,state,detail,updated_at FROM wix_draft_sync WHERE site_id=? ORDER BY updated_at DESC LIMIT 100').bind(site).all();
- return json({data:rows.results.slice(0,50).map(x=>({...x,eligible:!!draftPayload(x)})),has_more:rows.results.length>50,history:history.results});
+ const data=await Promise.all(rows.results.slice(0,20).map(async p=>{const {payload,...rest}=await prepare(db,p);return rest;}));
+ return json({data,has_more:rows.results.length>20,history:history.results});
  }
  if(req.method!=='POST')return json({error:'Method not allowed'},405);
  if(req.headers.get('Origin')!==new URL(req.url).origin)return json({error:'Origin not allowed'},403);
@@ -27,16 +51,18 @@ export async function wixSync(req:Request,db:AuthDB,c:WixConfig,actor:string){
  if(!await rate(db,'wix:sync:'+actor,20))return json({error:'Request limit reached'},429);
  if(d.action==='list'){try{const x=await wix(c,'/stores/v3/products/query',{query:{cursorPaging:{limit:50,...(typeof d.cursor==='string'&&d.cursor.length<=16000?{cursor:d.cursor}:{})}}});if(!Array.isArray(x.products))throw Error('Unexpected response');return json({data:x.products.map((p:any)=>({id:p.id,name:p.name,visible:p.visible})),next:x.pagingMetadata?.cursors?.next||null});}catch{return json({error:'Unable to read Wix catalogue'},502);}}
  if(d.action!=='create'||typeof d.product_id!=='string'||d.product_id.length>100||d.confirm!==true)return json({error:'Confirm a specific draft export'},400);
- const row=await db.prepare(select+' AND p.id=? LIMIT 1').bind(d.product_id).first<Row>();
- const payload=row&&draftPayload(row);if(!row||!payload)return json({error:'Only approved single-variant, single-offer products without options are supported in this pilot.'},409);
- if(d.price_pesewas!==row.price_pesewas)return json({error:'Price changed. Refresh and review again.'},409);
+ const product=await db.prepare('SELECT id,name,description,status FROM products WHERE id=?').bind(d.product_id).first<Product>();
+ if(!product)return json({error:'Product not found'},404);
+ const row=await prepare(db,product),payload=row.payload;
+ if(!payload)return json({error:row.reason},409);
+ if(d.fingerprint!==row.fingerprint)return json({error:'Product or price changed. Refresh and review again.'},409);
  const claimed=await db.prepare("INSERT INTO wix_draft_sync(site_id,product_id,state,snapshot_json,actor_id) VALUES (?,?,'pending',?,?) ON CONFLICT(site_id,product_id) DO NOTHING RETURNING product_id").bind(site,row.id,JSON.stringify(payload),actor).first();
  if(!claimed)return json({error:'Already exported or awaiting reconciliation. No duplicate request sent.'},409);
  let id:string|null=null;
  try{
  const result=await wix(c,'/stores/v3/products',payload);const p=result.product;
  if(typeof p?.id==='string')id=p.id;
- if(!id||p.visible!==false||p.name!==row.name||!Array.isArray(p.variantsInfo?.variants)||p.variantsInfo.variants.length!==1||p.variantsInfo.variants[0].sku!==row.sku||Number(p.variantsInfo.variants[0].price?.actualPrice?.amount)!==row.price_pesewas/100)throw Error('Creation response requires review');
+ if(!id||p.visible!==false||p.name!==row.name||!Array.isArray(p.variantsInfo?.variants)||p.variantsInfo.variants.length!==row.variants.length||!row.variants.every(v=>p.variantsInfo.variants.some((x:any)=>x.sku===v.sku&&Number(x.price?.actualPrice?.amount)===Number(v.price_pesewas)/100)))throw Error('Creation response requires review');
  await db.prepare("UPDATE wix_draft_sync SET state='created',wix_product_id=?,detail='Hidden draft created; inventory and media not transferred',updated_at=CURRENT_TIMESTAMP WHERE site_id=? AND product_id=?").bind(id,site,row.id).run();
  return json({ok:true,wix_product_id:id},201);
  }catch(e){
