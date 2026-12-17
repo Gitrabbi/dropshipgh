@@ -1,6 +1,7 @@
 import {body,rate,type AuthDB} from './auth';
 import {wixStatus,type WixConfig} from './wix-connection';
 import {completeListing} from './wix-listing';
+import {stockEvidence} from './wix-stock';
 import {eligible,joins} from './catalogue-eligibility';
 const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 type Variant={variant_id:string;sku:string;options_json:string;price_pesewas:number|null};
@@ -51,7 +52,7 @@ export async function wixSync(req:Request,db:AuthDB,c:WixConfig,actor:string){
  const u=new URL(req.url),page=Math.max(0,Math.min(10000,Number(u.searchParams.get('page'))||0));
  const rows=await db.prepare("SELECT id,name,description,status FROM products WHERE status<>'archived' ORDER BY name,id LIMIT 21 OFFSET ?").bind(Math.floor(page)*20).all<Product>();
  const history=await db.prepare('SELECT product_id,wix_product_id,state,detail,updated_at FROM wix_draft_sync WHERE site_id=? ORDER BY updated_at DESC LIMIT 100').bind(site).all();
- const data=await Promise.all(rows.results.slice(0,20).map(async p=>{const {payload,...rest}=await prepare(db,p);const mapping=await db.prepare('SELECT product_id,wix_product_id,state,detail FROM wix_draft_sync WHERE site_id=? AND product_id=?').bind(site,p.id).first();return {...rest,mapping};}));
+ const data=await Promise.all(rows.results.slice(0,20).map(async p=>{const {payload,...rest}=await prepare(db,p);const mapping=await db.prepare('SELECT product_id,wix_product_id,state,detail FROM wix_draft_sync WHERE site_id=? AND product_id=?').bind(site,p.id).first();return {...rest,mapping,stock:await stockEvidence(db,p.id)};}));
  return json({data,has_more:rows.results.length>20,history:history.results});
  }
  if(req.method!=='POST')return json({error:'Method not allowed'},405);
