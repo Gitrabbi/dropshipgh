@@ -1,0 +1,1 @@
+CREATE TABLE wix_listing_media (site_id TEXT NOT NULL, product_id TEXT NOT NULL REFERENCES products(id), source_url TEXT NOT NULL, file_id TEXT NOT NULL, wix_url TEXT, PRIMARY KEY(site_id,product_id,source_url));
