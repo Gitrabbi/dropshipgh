@@ -22,7 +22,7 @@ export async function activateWixStock(db:AuthDB,c:WixConfig,actor:string,produc
  if(p?.id!==id||p.name!==name||p.currency!=='GHS'||p.visible!==true||!p.media?.itemsInfo?.items?.length||!Array.isArray(variants)||variants.length!==rows.length||!rows.every(v=>variants.filter((x:any)=>uuid(x.id)&&x.sku===v.sku&&x.visible===true&&Number(x.price?.actualPrice?.amount)===Number(v.price_pesewas)/100).length===1))throw Error('Mapped listing differs from approved catalogue');
  const query=async()=>await wix(c,'/stores/v3/inventory-items/query',{query:{filter:{productId:{$in:[id]}},cursorPaging:{limit:1000}}});
  const inv=await query();
- if(!Array.isArray(inv.inventoryItems)||inv.pagingMetadata?.hasNext===true)throw Error('Inventory lookup is incomplete');
+ if(!Array.isArray(inv.inventoryItems)||inv.pagingMetadata?.cursors?.next)throw Error('Inventory lookup is incomplete');
  const allocations=rows.map(v=>{
  const remote=variants.find((x:any)=>x.sku===v.sku);
  const items=inv.inventoryItems.filter((i:any)=>i.productId===id&&i.variantId===remote.id);
@@ -40,7 +40,7 @@ export async function activateWixStock(db:AuthDB,c:WixConfig,actor:string,produc
  const res=await wix(c,'/stores/v3/bulk/inventory-items/update',{inventoryItems:positive.map(a=>({inventoryItem:{id:a.item_id,revision:a.revision,quantity:a.quantity}})),reason:'MANUAL',returnEntity:true});
  if(res.bulkActionMetadata?.totalFailures||!Array.isArray(res.results)||res.results.length!==positive.length||!res.results.every((x:any)=>x.itemMetadata?.success===true))throw Error('Wix inventory update partially failed; review before any further changes');
  const check=await query();
- if(!Array.isArray(check.inventoryItems)||check.pagingMetadata?.hasNext||!positive.every(a=>check.inventoryItems.some((i:any)=>i.id===a.item_id&&i.trackQuantity===true&&i.quantity===a.quantity&&i.availabilityStatus==='IN_STOCK')))throw Error('Wix inventory read-back requires review');
+ if(!Array.isArray(check.inventoryItems)||check.pagingMetadata?.cursors?.next||!positive.every(a=>check.inventoryItems.some((i:any)=>i.id===a.item_id&&i.trackQuantity===true&&i.quantity===a.quantity&&i.availabilityStatus==='IN_STOCK')))throw Error('Wix inventory read-back requires review');
  const detail='Initial verified stock activated: '+positive.length+' variant(s), one unit each; fulfill orders manually in Wix';
  await db.prepare("UPDATE wix_stock_activations SET state='verified',detail=? WHERE site_id=? AND product_id=?").bind(detail,site,productId).run();
  await db.prepare("UPDATE wix_draft_sync SET detail=?,updated_at=CURRENT_TIMESTAMP WHERE site_id=? AND product_id=?").bind(detail,site,productId).run();
