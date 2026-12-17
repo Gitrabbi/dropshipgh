@@ -51,7 +51,7 @@ export async function wixSync(req:Request,db:AuthDB,c:WixConfig,actor:string){
  const u=new URL(req.url),page=Math.max(0,Math.min(10000,Number(u.searchParams.get('page'))||0));
  const rows=await db.prepare("SELECT id,name,description,status FROM products WHERE status<>'archived' ORDER BY name,id LIMIT 21 OFFSET ?").bind(Math.floor(page)*20).all<Product>();
  const history=await db.prepare('SELECT product_id,wix_product_id,state,detail,updated_at FROM wix_draft_sync WHERE site_id=? ORDER BY updated_at DESC LIMIT 100').bind(site).all();
- const data=await Promise.all(rows.results.slice(0,20).map(async p=>{const {payload,...rest}=await prepare(db,p);return rest;}));
+ const data=await Promise.all(rows.results.slice(0,20).map(async p=>{const {payload,...rest}=await prepare(db,p);const mapping=await db.prepare('SELECT product_id,wix_product_id,state,detail FROM wix_draft_sync WHERE site_id=? AND product_id=?').bind(site,p.id).first();return {...rest,mapping};}));
  return json({data,has_more:rows.results.length>20,history:history.results});
  }
  if(req.method!=='POST')return json({error:'Method not allowed'},405);
@@ -74,7 +74,7 @@ export async function wixSync(req:Request,db:AuthDB,c:WixConfig,actor:string){
  if(typeof p?.id==='string')id=p.id;
  if(!id||p.visible!==false||p.name!==row.name||!Array.isArray(p.variantsInfo?.variants)||p.variantsInfo.variants.length!==row.variants.length||!row.variants.every(v=>p.variantsInfo.variants.some((x:any)=>x.sku===v.sku&&Number(x.price?.actualPrice?.amount)===Number(v.price_pesewas)/100)))throw Error('Creation response requires review');
  await db.prepare("UPDATE wix_draft_sync SET state='created',wix_product_id=?,detail='Hidden draft created; inventory and media not transferred',updated_at=CURRENT_TIMESTAMP WHERE site_id=? AND product_id=?").bind(id,site,row.id).run();
- return await completeListing(db,c,actor,row.id,row.name,row.description,row.variants,payload);
+ return completeListing(db,c,actor,row.id,row.name,row.description,row.variants,payload);
  }catch(e){
  const detail=e instanceof Error&&/^Wix HTTP [0-9]{3}(?: · |$)/.test(e.message)?e.message:'Outcome uncertain; check Wix before any retry';
  await db.prepare("UPDATE wix_draft_sync SET state='review_required',wix_product_id=?,detail=?,updated_at=CURRENT_TIMESTAMP WHERE site_id=? AND product_id=?").bind(id,detail,site,row.id).run();
