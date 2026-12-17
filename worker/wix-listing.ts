@@ -47,11 +47,11 @@ export async function completeListing(db:AuthDB,c:WixConfig,actor:string,product
  await wix(c,path,{product:{id,revision:p.revision,visible:false,plainDescription:description.replace(/<[^>]*>/g,' '),media:{itemsInfo:{items}},options,variantsInfo:{variants}}},'PATCH');
  stage='verify safe inventory';
  const query=async()=>await wix(c,'/stores/v3/inventory-items/query',{query:{filter:{productId:{$in:[id]}},cursorPaging:{limit:1000}}});
- let inv=await query();if(!Array.isArray(inv.inventoryItems)||inv.pagingMetadata?.hasNext)throw Error('Incomplete inventory read');
+ let inv=await query();if(!Array.isArray(inv.inventoryItems)||inv.pagingMetadata?.cursors?.next)throw Error('Incomplete inventory read');
  const missing=variants.filter((v:any)=>!inv.inventoryItems.some((i:any)=>i.variantId===v.id));
  if(missing.length){const res=await wix(c,'/stores/v3/bulk/inventory-items/create',{inventoryItems:missing.map((v:any)=>({productId:id,variantId:v.id,quantity:0})),returnEntity:true});if(res.bulkActionMetadata?.totalFailures||!Array.isArray(res.results)||res.results.length!==missing.length||!res.results.every((x:any)=>x.itemMetadata?.success===true))throw Error('Inventory creation needs review');}
  inv=await query();
- if(!Array.isArray(inv.inventoryItems)||inv.pagingMetadata?.hasNext||!variants.every((v:any)=>inv.inventoryItems.some((i:any)=>i.variantId===v.id))||inv.inventoryItems.some((i:any)=>i.availabilityStatus!=='OUT_OF_STOCK'||i.preorderInfo?.enabled===true||i.inStock===true||Number(i.quantity||0)>0))throw Error('Inventory is not safely unavailable; review before publishing');
+ if(!Array.isArray(inv.inventoryItems)||inv.pagingMetadata?.cursors?.next||!variants.every((v:any)=>inv.inventoryItems.some((i:any)=>i.variantId===v.id))||inv.inventoryItems.some((i:any)=>i.availabilityStatus!=='OUT_OF_STOCK'||i.preorderInfo?.enabled===true||i.inStock===true||Number(i.quantity||0)>0))throw Error('Inventory is not safely unavailable; review before publishing');
  stage='verify gallery and publish';
  p=await get();if(!match(p,id,rows)||p.visible!==false||!p.variantsInfo.variants.every((v:any)=>v.visible===true)||!Array.isArray(p.media?.itemsInfo?.items)||p.media.itemsInfo.items.length<items.length)throw Error('Gallery or variant verification failed');
  await wix(c,path,{product:{id,revision:p.revision,visible:true}},'PATCH');
