@@ -1,3 +1,4 @@
+import {publicWix} from './wix-public';
 import type {WixConfig} from './wix-connection';
 import {together} from './together';
 import {paystackWebhook,type PaymentConfig} from './paystack';
@@ -29,6 +30,7 @@ export default {async scheduled(_event:unknown,env:Env){try{await scheduledMonit
  if(path==='/api/together')return await together(request,env.DB,null,false,env.SOURCING_ENABLED==='true');
  if(path==='/api/ghana-delivery')return publicDelivery(request,env.DB);
  if(path==='/api/categories'){const result=await env.DB.prepare("SELECT id,slug,name,description,parent_id FROM categories WHERE active=1 ORDER BY name,id LIMIT 200").all();return json({data:result.results});}
+ if(path==='/api/wix-products')return json({data:await publicWix(env.DB,env.WIX_SITE_ID?.trim()||'')});
  if(path==='/api/products'){
  const raw=url.searchParams.get('limit')??'24',offsetRaw=url.searchParams.get('offset')??'0';
  if(!/^\d+$/.test(raw)||!/^\d+$/.test(offsetRaw))return json({error:'Invalid pagination'},400);
