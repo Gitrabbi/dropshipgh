@@ -63,6 +63,29 @@ export async function wixSync(req:Request,db:AuthDB,c:WixConfig,actor:string){
  if(req.headers.get('Origin')!==new URL(req.url).origin)return json({error:'Origin not allowed'},403);
  const d=await body(req);if(!d)return json({error:'Invalid request'},400);
  if(!await rate(db,'wix:sync:'+actor,20))return json({error:'Request limit reached'},429);
+ if(d.action==='inbound_list'||d.action==='inbound_import'){
+ try{
+ if(d.action==='inbound_list'){
+ const x=await wix(c,'/stores/v3/products/query',{query:{cursorPaging:{limit:50,...(typeof d.cursor==='string'&&d.cursor.length<=16000?{cursor:d.cursor}:{})}}});
+ if(!Array.isArray(x.products))throw Error('Invalid catalogue');
+ const data=await Promise.all(x.products.map(async(p:any)=>{
+ const mapped=await db.prepare('SELECT product_id FROM wix_draft_sync WHERE site_id=? AND wix_product_id=?').bind(site,p.id).first();
+ const saved=await db.prepare('SELECT checked_at FROM wix_inbound_products WHERE site_id=? AND wix_product_id=?').bind(site,p.id).first();
+ return {id:p.id,name:p.name,visible:p.visible,availability:p.inventory?.availabilityStatus,mapped:!!mapped,saved};
+ }));
+ return json({data,next:x.pagingMetadata?.cursors?.next||null});
+ }
+ if(d.confirm!==true||typeof d.wix_product_id!=='string'||!/^[0-9a-f-]{36}$/i.test(d.wix_product_id))return json({error:'Select and confirm a Wix product'},400);
+ const id=d.wix_product_id;
+ const p=(await wix(c,'/stores/v3/products/'+id+'?fields=CURRENCY&fields=MEDIA_ITEMS_INFO&fields=DESCRIPTION&fields=URL&fields=VARIANT_OPTION_CHOICE_NAMES',undefined,'GET')).product;
+ if(p?.id!==id||p.currency!=='GHS'||p.productType!=='PHYSICAL'||!Array.isArray(p.variantsInfo?.variants)||!p.variantsInfo.variants.length)return json({error:'Unsupported or incomplete Wix product'},409);
+ const snapshot=JSON.stringify({id:p.id,name:p.name,visible:p.visible,currency:p.currency,description:p.description,media:p.media,options:p.options,variants:p.variantsInfo.variants,inventory:p.inventory,url:p.url,price:p.actualPriceRange,revision:p.revision});
+ if(snapshot.length>750000)return json({error:'Product snapshot too large'},409);
+ const saved=await db.prepare("INSERT INTO wix_inbound_products(site_id,wix_product_id,snapshot_json,actor_id) SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM wix_draft_sync WHERE site_id=? AND wix_product_id=?) AND NOT EXISTS(SELECT 1 FROM wix_draft_sync WHERE site_id=? AND wix_product_id IS NULL AND state IN ('pending','review_required')) ON CONFLICT(site_id,wix_product_id) DO UPDATE SET snapshot_json=excluded.snapshot_json,actor_id=excluded.actor_id,checked_at=CURRENT_TIMESTAMP RETURNING wix_product_id").bind(site,id,snapshot,actor,site,id,site).first();
+ if(!saved)return json({error:'Existing export or unresolved export mapping; reconcile before importing'},409);
+ return json({ok:true,name:p.name,variants:p.variantsInfo.variants.length,availability:p.inventory?.availabilityStatus});
+ }catch(e){return json({error:e instanceof Error&&e.message.startsWith('Wix HTTP ')?e.message:'Unable to read Wix product'},502);}
+ }
  if(d.action==='list'){try{const x=await wix(c,'/stores/v3/products/query',{query:{cursorPaging:{limit:50,...(typeof d.cursor==='string'&&d.cursor.length<=16000?{cursor:d.cursor}:{})}}});if(!Array.isArray(x.products))throw Error('Unexpected response');return json({data:x.products.map((p:any)=>({id:p.id,name:p.name,visible:p.visible})),next:x.pagingMetadata?.cursors?.next||null});}catch{return json({error:'Unable to read Wix catalogue'},502);}}
  if(!['create','complete','activate_stock'].includes(d.action)||typeof d.product_id!=='string'||d.product_id.length>100||d.confirm!==true)return json({error:'Confirm a specific draft export'},400);
  const product=await db.prepare('SELECT id,name,description,status FROM products WHERE id=?').bind(d.product_id).first<Product>();
