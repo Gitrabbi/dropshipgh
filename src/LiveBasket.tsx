@@ -1,3 +1,4 @@
+import {basketKey,basketEvent,readBasket,updateBasket,directLines} from './unified-basket';
 import {useWixLines,WixBasketReview} from './WixBasket';
 import {orderLimit,orderLabel} from './order-availability';
 import {createContext,useContext,useState,useEffect,useRef,type ReactNode} from 'react';
@@ -5,11 +6,11 @@ import {getJson,type Detail} from './LiveCatalogue';
 import {formatPrice} from './catalogue';
 type Line={slug:string;offerId:string;quantity:number};
 type Basket={cart:Line[];wishlist:string[]};
-const key='dropshipgh-live-basket-v1',valid=(v:unknown):v is string=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,120}$/.test(v);
-function read():Basket{try{const b=JSON.parse(localStorage.getItem(key)||'{}');return {cart:Array.isArray(b.cart)?b.cart.filter((l:Line)=>l&&valid(l.slug)&&valid(l.offerId)&&Number.isInteger(l.quantity)&&l.quantity>=1&&l.quantity<=99).slice(0,100):[],wishlist:Array.isArray(b.wishlist)?[...new Set<string>(b.wishlist.filter(valid))].slice(0,100):[]};}catch{return {cart:[],wishlist:[]};}}
+const valid=(v:unknown):v is string=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,120}$/.test(v);
+function read():Basket{const s=readBasket();return {cart:directLines(s),wishlist:s.wishlist};}
 interface Context extends Basket{add:(slug:string,offerId:string,quantity:number)=>void;remove:(offerId:string)=>void;quantity:(offerId:string,n:number)=>void;toggleWish:(slug:string)=>void;warning:boolean;accountWishlist:boolean;wishlistError:string}
 const ctx=createContext<Context|null>(null);
-export function LiveBasketProvider({children}:{children:ReactNode}){const [b,setB]=useState(read),[warning,setWarning]=useState(false);useEffect(()=>{try{localStorage.setItem(key,JSON.stringify(b));setWarning(false);}catch{setWarning(true);}},[b]);useEffect(()=>{const sync=(e:StorageEvent)=>{if(e.key===key||e.key===null)setB(read());};window.addEventListener('storage',sync);return()=>window.removeEventListener('storage',sync);},[]);
+export function LiveBasketProvider({children}:{children:ReactNode}){const [b,setLocal]=useState(read),[warning,setWarning]=useState(false);function setB(fn:(b:Basket)=>Basket){try{updateBasket(s=>{const n=fn({cart:directLines(s),wishlist:s.wishlist});return {lines:[...n.cart.map(l=>({...l,source:'direct' as const})),...s.lines.filter(l=>l.source==='wix')],wishlist:n.wishlist};});setWarning(false);}catch{setWarning(true);}}useEffect(()=>{const sync=()=>setLocal(read());const storage=(e:StorageEvent)=>{if(e.key===basketKey||e.key===null)sync();};window.addEventListener(basketEvent,sync);window.addEventListener('storage',storage);return()=>{window.removeEventListener(basketEvent,sync);window.removeEventListener('storage',storage);};},[]);
  const [accountWishlist,setAccountWishlist]=useState(false),[remote,setRemote]=useState<string[]>([]),[wishlistError,setWishlistError]=useState('');
  const generation=useRef(0),pending=useRef(false),accountRef=useRef(false),readyRef=useRef(false);
  useEffect(()=>{let active=true;async function refresh(){const seq=++generation.current;readyRef.current=false;accountRef.current=false;setAccountWishlist(false);setRemote([]);setWishlistError('');try{const r=await fetch('/api/account/wishlist',{cache:'no-store'});if(!active||seq!==generation.current)return;if(r.status===401||r.status===403||r.status===503){readyRef.current=true;return;}if(!r.ok)throw Error('Wishlist unavailable');const d=await r.json();if(!active||seq!==generation.current)return;setRemote(d.data.filter(valid));accountRef.current=true;setAccountWishlist(true);readyRef.current=true;}catch{if(active&&seq===generation.current)setWishlistError('Unable to load saved wishlist. Refresh the page to retry.');}}void refresh();const changed=()=>void refresh();window.addEventListener('dsgh-account-change',changed);return()=>{active=false;generation.current++;window.removeEventListener('dsgh-account-change',changed);};},[]);
