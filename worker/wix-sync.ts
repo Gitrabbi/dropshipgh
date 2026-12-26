@@ -71,7 +71,7 @@ export async function wixSync(req:Request,db:AuthDB,c:WixConfig,actor:string){
  if(typeof d.evidence!=='string'||d.evidence.trim().length<10||d.evidence.length>1000)return json({error:'Record verified Ghana delivery evidence'},400);
  const row=await db.prepare("SELECT snapshot_json FROM wix_inbound_products WHERE site_id=? AND wix_product_id=? AND checked_at>=datetime('now','-24 hours')").bind(site,id).first<{snapshot_json:string}>();
  if(!row||!preview(JSON.parse(row.snapshot_json)))return json({error:'Refresh visible product for review'},409);
- const saved=await db.prepare("UPDATE wix_inbound_products SET published=1,delivery_evidence=?,approved_at=CURRENT_TIMESTAMP WHERE site_id=? AND wix_product_id=? AND snapshot_json=? AND NOT EXISTS(SELECT 1 FROM wix_draft_sync WHERE site_id=? AND wix_product_id=?) RETURNING wix_product_id").bind(d.evidence.trim(),site,id,row.snapshot_json,site,id).first();
+ const saved=await db.prepare("UPDATE wix_inbound_products SET published=1,sync_status='verified',delivery_evidence=?,approved_at=CURRENT_TIMESTAMP WHERE site_id=? AND wix_product_id=? AND snapshot_json=? AND NOT EXISTS(SELECT 1 FROM wix_draft_sync WHERE site_id=? AND wix_product_id=?) RETURNING wix_product_id").bind(d.evidence.trim(),site,id,row.snapshot_json,site,id).first();
  return saved?json({ok:true}):json({error:'Product changed or mapped to export'},409);
  }
  if(d.action==='inbound_list'||d.action==='inbound_import'){
@@ -81,7 +81,7 @@ export async function wixSync(req:Request,db:AuthDB,c:WixConfig,actor:string){
  if(!Array.isArray(x.products))throw Error('Invalid catalogue');
  const data=await Promise.all(x.products.map(async(p:any)=>{
  const mapped=await db.prepare('SELECT product_id FROM wix_draft_sync WHERE site_id=? AND wix_product_id=?').bind(site,p.id).first();
- const saved=await db.prepare('SELECT checked_at,published FROM wix_inbound_products WHERE site_id=? AND wix_product_id=?').bind(site,p.id).first();
+ const saved=await db.prepare('SELECT checked_at,published,sync_status,sync_attempt_at FROM wix_inbound_products WHERE site_id=? AND wix_product_id=?').bind(site,p.id).first();
  return {id:p.id,name:p.name,visible:p.visible,availability:p.inventory?.availabilityStatus,mapped:!!mapped,saved};
  }));
  return json({data,next:x.pagingMetadata?.cursors?.next||null});
@@ -92,7 +92,7 @@ export async function wixSync(req:Request,db:AuthDB,c:WixConfig,actor:string){
  if(p?.id!==id||p.currency!=='GHS'||p.productType!=='PHYSICAL'||!Array.isArray(p.variantsInfo?.variants)||!p.variantsInfo.variants.length)return json({error:'Unsupported or incomplete Wix product'},409);
  const snapshot=JSON.stringify({id:p.id,name:p.name,visible:p.visible,currency:p.currency,description:p.description,media:p.media,options:p.options,variants:p.variantsInfo.variants,inventory:p.inventory,url:p.url,price:p.actualPriceRange,revision:p.revision});
  if(snapshot.length>750000)return json({error:'Product snapshot too large'},409);
- const saved=await db.prepare("INSERT INTO wix_inbound_products(site_id,wix_product_id,snapshot_json,actor_id) SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM wix_draft_sync WHERE site_id=? AND wix_product_id=?) AND NOT EXISTS(SELECT 1 FROM wix_draft_sync WHERE site_id=? AND wix_product_id IS NULL AND state IN ('pending','review_required')) ON CONFLICT(site_id,wix_product_id) DO UPDATE SET snapshot_json=excluded.snapshot_json,actor_id=excluded.actor_id,published=0,checked_at=CURRENT_TIMESTAMP RETURNING wix_product_id").bind(site,id,snapshot,actor,site,id,site).first();
+ const saved=await db.prepare("INSERT INTO wix_inbound_products(site_id,wix_product_id,snapshot_json,actor_id) SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM wix_draft_sync WHERE site_id=? AND wix_product_id=?) AND NOT EXISTS(SELECT 1 FROM wix_draft_sync WHERE site_id=? AND wix_product_id IS NULL AND state IN ('pending','review_required')) ON CONFLICT(site_id,wix_product_id) DO UPDATE SET snapshot_json=excluded.snapshot_json,actor_id=excluded.actor_id,published=0,sync_status='pending',sync_attempt_at=NULL,checked_at=CURRENT_TIMESTAMP RETURNING wix_product_id").bind(site,id,snapshot,actor,site,id,site).first();
  if(!saved)return json({error:'Existing export or unresolved export mapping; reconcile before importing'},409);
  return json({ok:true,name:p.name,variants:p.variantsInfo.variants.length,availability:p.inventory?.availabilityStatus});
  }catch(e){return json({error:e instanceof Error&&e.message.startsWith('Wix HTTP ')?e.message:'Unable to read Wix product'},502);}
