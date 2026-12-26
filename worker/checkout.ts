@@ -1,4 +1,6 @@
 import {cartItems} from './wix-cart';
+import {wix} from './wix-sync';
+import {inboundSnapshot,reviewKey} from './wix-inbound-monitor';
 import {publicVariants,preview} from './wix-public';
 import {wixStatus,type WixConfig} from './wix-connection';
 import {groupSellerLines} from './seller-groups';
@@ -67,16 +69,26 @@ export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentC
  const local=groups.reduce((n,g)=>n+(g.delivery_pesewas??0),0);
  if(mixed){
  if(!wixStatus(config).configured)return json({error:'Wix catalogue unavailable'},409);
+ if(items.some(x=>x.blocker))return json({error:'A direct supplier item is unavailable'},409);
+ if(!await rate(db,'wix:checkout:'+user,5))return json({error:'Too many Wix reviews; retry later'},429);
  const wixLines=[];
+ const live=new Map<string,any>();
+ try{
  for(const i of wixItems){
  const id=i.catalogReference.catalogItemId;
  const row=await db.prepare("SELECT snapshot_json FROM wix_inbound_products i WHERE site_id=? AND wix_product_id=? AND published=1 AND sync_status='verified' AND length(delivery_evidence)>=10 AND checked_at>=datetime('now','-24 hours') AND NOT EXISTS(SELECT 1 FROM wix_draft_sync m WHERE m.site_id=i.site_id AND m.wix_product_id=i.wix_product_id)").bind(config.WIX_SITE_ID!.trim(),id).first<{snapshot_json:string}>();
- const p=row?JSON.parse(row.snapshot_json):null;
+ if(!row)return json({error:'Wix product no longer approved'},409);
+ if(!live.has(id)){
+ const remote=inboundSnapshot((await wix(config,'/stores/v3/products/'+id+'?fields=CURRENCY&fields=MEDIA_ITEMS_INFO&fields=DESCRIPTION&fields=URL&fields=VARIANT_OPTION_CHOICE_NAMES',undefined,'GET')).product,id);
+ if(!preview(remote)||reviewKey(remote)!==reviewKey(JSON.parse(row.snapshot_json)))return json({error:'Wix product changed; administrative review required'},409);
+ live.set(id,remote);
+ }
+ const p=live.get(id);
  const v=preview(p)?publicVariants(p).find(v=>v.id===i.catalogReference.options.variantId):undefined;
  if(!v?.available)return json({error:'A Wix variant is unavailable or unverified'},409);
  wixLines.push({source:'wix',name:p.name,label:v.label,productId:id,variantId:v.id,quantity:i.quantity,unit_pesewas:v.price_pesewas,line_pesewas:v.price_pesewas*i.quantity});
  }
- if(items.some(x=>x.blocker))return json({error:'A direct supplier item is unavailable'},409);
+ }catch{return json({error:'Live Wix catalogue validation unavailable; retry later'},502);}
  const merchandise=subtotal+wixLines.reduce((n,l)=>n+l.line_pesewas,0);
  if(!Number.isSafeInteger(merchandise)||merchandise>100000000000)return json({error:'Cart exceeds supported monetary range'},400);
  return json({items:[...items.map(x=>({...x,source:'direct'})),...wixLines],subtotal_pesewas:merchandise,local_delivery_pesewas:local,wix_delivery_pesewas:null,estimated_total_pesewas:null,payment_enabled:false,local_delivery_pending:true,blockers:['Wix shipping, tax and supplier quantity confirmation pending'],address,delivery});
