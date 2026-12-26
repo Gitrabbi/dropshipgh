@@ -28,7 +28,7 @@ export async function wixCart(req:Request,db:AuthDB,c:WixConfig,actor:string){
  if(!wixStatus(c).configured)return json({error:'Wix unavailable'},409);
  const d=await body(req);if(!d)return json({error:'Invalid request'},400);
  const checkout=d.checkout===true;
- if(checkout&&(c.WIX_DEMO_CHECKOUT_ENABLED?.trim()!=='true'||!c.WIX_DEMO_CHECKOUT_HOST?.trim()))return json({error:'Hosted demo checkout is not enabled'},409);
+ if(checkout)return json({error:'Hosted demo checkout is not enabled'},409);
  let items:ReturnType<typeof cartItems>;try{items=cartItems(d.lines);}catch(e){return json({error:String(e)},400);}
  if(!await rate(db,'wix:cart:'+actor,5))return json({error:'Try again later'},429);
  const site=c.WIX_SITE_ID!.trim(),cache=new Map<string,any>();
