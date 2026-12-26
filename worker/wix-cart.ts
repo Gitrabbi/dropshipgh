@@ -1,3 +1,4 @@
+import {reconcileEstimate,money} from './wix-estimate';
 import {body,rate,type AuthDB} from './auth';
 import {wixStatus,type WixConfig} from './wix-connection';
 import {wix} from './wix-sync';
@@ -48,12 +49,12 @@ export async function wixCart(req:Request,db:AuthDB,c:WixConfig,actor:string){
  const result=await wix(c,'/ecom/v2/carts',{cart:{settings:{demoOverride:true,manualPaymentDisabled:true}},catalogItems:items});
  const cart=result.cart;
  if(cart?.demo!==true||cart?.orderPlaced===true||cart.businessInfo?.currencyCode!=='GHS'||!Array.isArray(cart.lineItems)||cart.lineItems.length!==items.length)return json({error:'Wix cart requires review; no checkout started'},409);
- if(checkout){
- if(!uuid(cart.id)||!matchesCart(cart,items)||cart.settings?.demoOverride!==true)return json({error:'Wix did not confirm exact quantities and permanent demo mode'},409);
- const response=await wix(c,'/ecom/v2/carts/'+cart.id+'/get-checkout-url',{});
- const url=safeCheckoutUrl(response.checkoutUrl,c.WIX_DEMO_CHECKOUT_HOST!.trim());
- if(!url)return json({error:'Checkout destination not approved'},409);
- return json({ok:true,demo:true,checkout_url:url,message:'Demo checkout ready. No real payment.'});
+ if(d.estimate===true){
+ if(!uuid(cart.id)||cart.settings?.demoOverride!==true)return json({error:'Demo cart not confirmed'},409);
+ const estimate=await wix(c,'/ecom/v2/carts/'+cart.id+'/estimate',{refreshCart:true,calculateDelivery:true,calculateTax:true,calculateAdditionalFees:true,validationConfig:'CHECKOUT_VALIDATIONS'});
+ const subtotal=money(cart.subtotal?.amount);
+ const reconciled=subtotal===null?null:reconcileEstimate(estimate.summary,subtotal);
+ return json({ok:true,demo:true,diagnostic_only:true,components_reconciled:!!reconciled,message:'Destination not verified; no payable estimate or order created.'});
  }
  return json({ok:true,demo:true,line_count:cart.lineItems.length,subtotal:cart.subtotal?.amount??null,message:'Demo cart created. Quantities and shipping still require checkout validation. No payment or order initiated.'});
  }catch{return json({error:'Wix cart validation unavailable; no checkout started'},502);}
