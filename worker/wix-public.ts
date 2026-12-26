@@ -7,6 +7,6 @@ export function preview(p:any){
  return {id:p.id,name:p.name,price_pesewas:Math.min(...prices),images,variant_count:p.variants.filter((v:any)=>v.visible===true).length};
 }
 export async function publicWix(db:AuthDB,site:string){
- const rows=await db.prepare("SELECT snapshot_json FROM wix_inbound_products i WHERE site_id=? AND published=1 AND length(delivery_evidence)>=10 AND checked_at>=datetime('now','-24 hours') AND NOT EXISTS(SELECT 1 FROM wix_draft_sync d WHERE d.site_id=i.site_id AND d.wix_product_id=i.wix_product_id) ORDER BY approved_at DESC LIMIT 100").bind(site).all<{snapshot_json:string}>();
+ const rows=await db.prepare("SELECT snapshot_json FROM wix_inbound_products i WHERE site_id=? AND published=1 AND sync_status='verified' AND length(delivery_evidence)>=10 AND checked_at>=datetime('now','-24 hours') AND NOT EXISTS(SELECT 1 FROM wix_draft_sync d WHERE d.site_id=i.site_id AND d.wix_product_id=i.wix_product_id) ORDER BY approved_at DESC LIMIT 100").bind(site).all<{snapshot_json:string}>();
  return rows.results.map(r=>preview(JSON.parse(r.snapshot_json))).filter(Boolean);
 }
