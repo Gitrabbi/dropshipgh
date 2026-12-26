@@ -1,0 +1,43 @@
+import {body,rate,type AuthDB} from './auth';
+import {wixStatus,type WixConfig} from './wix-connection';
+import {wix} from './wix-sync';
+import {inboundSnapshot,reviewKey} from './wix-inbound-monitor';
+import {publicVariants,preview} from './wix-public';
+const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
+const uuid=(x:unknown):x is string=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x);
+export function cartItems(lines:any){
+ if(!Array.isArray(lines)||!lines.length||lines.length>10)throw Error('Select 1–10 basket lines');
+ const seen=new Set<string>();
+ return lines.map(l=>{
+ if(!uuid(l?.productId)||!uuid(l?.variantId)||!Number.isInteger(l.quantity)||l.quantity<1||l.quantity>99)throw Error('Invalid basket line');
+ const k=l.productId+':'+l.variantId;if(seen.has(k))throw Error('Duplicate basket line');seen.add(k);
+ return {catalogReference:{catalogItemId:l.productId,appId:'215238eb-22a5-4c36-9e7b-e7c08025e04e',options:{variantId:l.variantId}},quantity:l.quantity};
+ });
+}
+export async function wixCart(req:Request,db:AuthDB,c:WixConfig,actor:string){
+ if(req.method!=='POST')return json({error:'Method not allowed'},405);
+ if(req.headers.get('Origin')!==new URL(req.url).origin)return json({error:'Origin not allowed'},403);
+ if(!wixStatus(c).configured)return json({error:'Wix unavailable'},409);
+ const d=await body(req);if(!d)return json({error:'Invalid request'},400);
+ let items:ReturnType<typeof cartItems>;try{items=cartItems(d.lines);}catch(e){return json({error:String(e)},400);}
+ if(!await rate(db,'wix:cart:'+actor,5))return json({error:'Try again later'},429);
+ const site=c.WIX_SITE_ID!.trim(),cache=new Map<string,any>();
+ try{
+ for(const item of items){
+ const id=item.catalogReference.catalogItemId;
+ if(!cache.has(id)){
+ const row=await db.prepare("SELECT snapshot_json FROM wix_inbound_products i WHERE site_id=? AND wix_product_id=? AND published=1 AND sync_status='verified' AND checked_at>=datetime('now','-24 hours') AND NOT EXISTS(SELECT 1 FROM wix_draft_sync m WHERE m.site_id=i.site_id AND m.wix_product_id=i.wix_product_id)").bind(site,id).first<{snapshot_json:string}>();
+ if(!row)return json({error:'Product no longer approved'},409);
+ const p=inboundSnapshot((await wix(c,'/stores/v3/products/'+id+'?fields=CURRENCY&fields=MEDIA_ITEMS_INFO&fields=DESCRIPTION&fields=URL&fields=VARIANT_OPTION_CHOICE_NAMES',undefined,'GET')).product,id);
+ if(!preview(p)||reviewKey(p)!==reviewKey(JSON.parse(row.snapshot_json)))return json({error:'Product changed; refresh after administrative review'},409);
+ cache.set(id,p);
+ }
+ const v=publicVariants(cache.get(id)).find((v:any)=>v.id===item.catalogReference.options.variantId);
+ if(!v?.available)return json({error:'Selected variant unavailable'},409);
+ }
+ const result=await wix(c,'/ecom/v2/carts',{cart:{settings:{demoOverride:true,manualPaymentDisabled:true}},catalogItems:items});
+ const cart=result.cart;
+ if(cart?.demo!==true||cart?.orderPlaced===true||cart.businessInfo?.currencyCode!=='GHS'||!Array.isArray(cart.lineItems)||cart.lineItems.length!==items.length)return json({error:'Wix cart requires review; no checkout started'},409);
+ return json({ok:true,demo:true,line_count:cart.lineItems.length,subtotal:cart.subtotal?.amount??null,message:'Demo cart created. Quantities and shipping still require checkout validation. No payment or order initiated.'});
+ }catch{return json({error:'Wix cart validation unavailable; no checkout started'},502);}
+}
