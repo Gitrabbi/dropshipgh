@@ -1,3 +1,5 @@
+import {scheduledInbound} from './wix-inbound-monitor';
+import {wixStatus} from './wix-connection';
 import {publicWix} from './wix-public';
 import type {WixConfig} from './wix-connection';
 import {together} from './together';
@@ -15,7 +17,7 @@ import {protectedApi} from './access';
 import {auth, type AuthDB} from './auth';
 interface Env extends CJConfig,PaymentConfig,EmailConfig,WixConfig {SOURCE_PHOTOS_ENABLED?:string; SOURCING_ENABLED?:string;PASSWORD_RECOVERY_ENABLED?:string; RECOVERY_ORIGIN?:string;ADMIN_SETUP_SECRET?:string; ADMIN_SETUP_EMAIL?:string; ADMIN_SETUP_ENABLED?:string; AUTH_ENABLED?:string; REGISTRATION_ENABLED?:string; DB: AuthDB; ASSETS:{fetch(request:Request):Promise<Response>}}
 const json=(body:unknown,status=200,extra:Record<string,string>={})=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra}});
-export default {async scheduled(_event:unknown,env:Env){try{await scheduledMonitor(env.DB,env);}finally{await scheduledWixStockGuard(env.DB,env);}},async fetch(request:Request,env:Env):Promise<Response>{
+export default {async scheduled(_event:unknown,env:Env){try{await scheduledMonitor(env.DB,env);}finally{try{await scheduledWixStockGuard(env.DB,env);}finally{await scheduledInbound(env.DB,env);}}},async fetch(request:Request,env:Env):Promise<Response>{
  const url=new URL(request.url),path=url.pathname.replace(/\/$/,'')||'/';
  if(path!=='/api'&&!path.startsWith('/api/'))return env.ASSETS.fetch(request);
  try{
@@ -30,7 +32,7 @@ export default {async scheduled(_event:unknown,env:Env){try{await scheduledMonit
  if(path==='/api/together')return await together(request,env.DB,null,false,env.SOURCING_ENABLED==='true');
  if(path==='/api/ghana-delivery')return publicDelivery(request,env.DB);
  if(path==='/api/categories'){const result=await env.DB.prepare("SELECT id,slug,name,description,parent_id FROM categories WHERE active=1 ORDER BY name,id LIMIT 200").all();return json({data:result.results});}
- if(path==='/api/wix-products')return json({data:await publicWix(env.DB,env.WIX_SITE_ID?.trim()||'')});
+ if(path==='/api/wix-products')return json({data:wixStatus(env).configured?await publicWix(env.DB,env.WIX_SITE_ID!.trim()):[]});
  if(path==='/api/products'){
  const raw=url.searchParams.get('limit')??'24',offsetRaw=url.searchParams.get('offset')??'0';
  if(!/^\d+$/.test(raw)||!/^\d+$/.test(offsetRaw))return json({error:'Invalid pagination'},400);
