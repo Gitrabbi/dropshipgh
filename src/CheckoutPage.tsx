@@ -13,8 +13,18 @@ async function api<T>(path:string,payload?:unknown):Promise<T>{const r=await fet
 const endpoint='/api/account/checkout';
 export function CheckoutPage(){
  const wix=useWixLines();
- if(wix.length)return <main className="section"><h1>Unified checkout</h1><p>Your cart includes Wix-managed products. Combined shipping and supplier fulfillment must be verified before payment. No items have been charged.</p><a className="primary" href="/cart">Return to cart</a></main>;
+ if(wix.length&&!new URLSearchParams(window.location.search).has('reference')&&!new URLSearchParams(window.location.search).has('trxref'))return <MixedCheckoutReview/>;
  return <DirectCheckoutPage/>;
+}
+function MixedCheckoutReview(){
+ const basket=useLiveBasket(),wix=useWixLines(),signature=JSON.stringify([basket.cart,wix]);
+ const [addresses,A]=useState<Address[]>([]),[addressId,AI]=useState(''),[services,S]=useState<Delivery[]>([]),[deliveryId,DI]=useState(''),[error,E]=useState(''),[busy,B]=useState(false),[result,R]=useState<{items:{name:string;label:string;quantity:number;line_pesewas:number}[];subtotal_pesewas:number;local_delivery_pesewas:number}|null>(null),[reviewed,V]=useState('');
+ const reviewKey=JSON.stringify([signature,addressId,deliveryId]);
+ useEffect(()=>{let active=true;api<{data:Address[]}>('/api/account/addresses').then(d=>{if(active){A(d.data);AI(d.data[0]?.id||'');}}).catch(e=>{if(active)E(e.message);});return()=>{active=false;};},[]);
+ const address=addresses.find(a=>a.id===addressId);
+ useEffect(()=>{let active=true;S([]);DI('');if(address)api<{data:Delivery[]}>('/api/ghana-delivery?region='+encodeURIComponent(address.region)).then(d=>{if(active){const list=d.data.filter(s=>s.region===address.region&&(s.method==='pickup'||s.locality.trim().toLowerCase()===address.locality.trim().toLowerCase()));S(list);DI(list[0]?.id||'');}}).catch(e=>{if(active)E(e.message);});return()=>{active=false;};},[address]);
+ async function review(){B(true);E('');R(null);try{const d=await api<NonNullable<typeof result>>(endpoint,{action:'preview',lines:basket.cart,wix_lines:wix,address_id:addressId,delivery_id:deliveryId});R(d);V(reviewKey);}catch(e){E(e instanceof Error?e.message:'Review unavailable');}finally{B(false);}}
+ return <main className="section basket-page"><h1>Checkout</h1><a href="/cart">Return to cart</a><p>Review all your products together. Payment remains disabled until supplier shipping and fulfillment are confirmed.</p><label>Delivery address<select value={addressId} onChange={e=>AI(e.target.value)}><option value="">Select address</option>{addresses.map(a=><option key={a.id} value={a.id}>{a.label} · {a.locality}</option>)}</select></label><a href="/account">Manage saved addresses</a><label>Direct-supplier delivery service<select value={deliveryId} onChange={e=>DI(e.target.value)}><option value="">Select delivery</option>{services.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label><button className="primary" disabled={busy||!addressId||!deliveryId} onClick={()=>void review()}>{busy?'Reviewing…':'Review combined order'}</button><p role="alert">{error}</p>{result&&reviewed===reviewKey&&<section className="basket-summary"><h2>Order review</h2>{result.items.map((l,i)=><article key={i}><strong>{l.name}</strong><p>{l.label} · {l.quantity} · {formatPrice(l.line_pesewas)}</p></article>)}<p>Merchandise subtotal: {formatPrice(result.subtotal_pesewas)}</p><p>Known direct-supplier delivery: {formatPrice(result.local_delivery_pesewas)}</p><p>Wix delivery and applicable tax: Pending verification</p><strong>Final total: Pending</strong><button className="primary" disabled>Place order &amp; pay</button></section>}</main>;
 }
 function DirectCheckoutPage(){
  const basket=useLiveBasket(),signature=JSON.stringify(basket.cart);
