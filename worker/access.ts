@@ -1,3 +1,4 @@
+import {wixCart} from './wix-cart';
 import {wixOrderAudit} from './wix-order-audit';
 import {wixSync} from './wix-sync';
 import {wixConnection,type WixConfig} from './wix-connection';
@@ -173,6 +174,10 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  if(path==='/api/account/payments'){
  if(!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Verified customer account required'},403);
  return paymentCustomer(request,db,cjConfig,p.user);
+ }
+ if(path==='/api/account/wix-cart'){
+ if(!permitted(p,'orders:own:read'))return json({error:'Verified customer account required'},403);
+ return wixCart(request,db,cjConfig,p.user.id);
  }
  if(path==='/api/account/checkout'){
  if(!p.user.email_verified_at||!p.roles.includes('customer'))return json({error:'Verified customer account required'},403);
