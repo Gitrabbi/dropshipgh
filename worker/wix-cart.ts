@@ -34,10 +34,11 @@ export async function wixCart(req:Request,db:AuthDB,c:WixConfig,actor:string){
  if(!await rate(db,'wix:cart:'+actor,5))return json({error:'Try again later'},429);
  const site=c.WIX_SITE_ID!.trim(),cache=new Map<string,any>();
  try{
+ let expectedSubtotal=0;
  for(const item of items){
  const id=item.catalogReference.catalogItemId;
  if(!cache.has(id)){
- const row=await db.prepare("SELECT snapshot_json FROM wix_inbound_products i WHERE site_id=? AND wix_product_id=? AND published=1 AND sync_status='verified' AND checked_at>=datetime('now','-24 hours') AND NOT EXISTS(SELECT 1 FROM wix_draft_sync m WHERE m.site_id=i.site_id AND m.wix_product_id=i.wix_product_id)").bind(site,id).first<{snapshot_json:string}>();
+ const row=await db.prepare("SELECT snapshot_json FROM wix_inbound_products i WHERE site_id=? AND wix_product_id=? AND published=1 AND length(delivery_evidence)>=10 AND sync_status='verified' AND checked_at>=datetime('now','-24 hours') AND NOT EXISTS(SELECT 1 FROM wix_draft_sync m WHERE m.site_id=i.site_id AND m.wix_product_id=i.wix_product_id)").bind(site,id).first<{snapshot_json:string}>();
  if(!row)return json({error:'Product no longer approved'},409);
  const p=inboundSnapshot((await wix(c,'/stores/v3/products/'+id+'?fields=CURRENCY&fields=MEDIA_ITEMS_INFO&fields=DESCRIPTION&fields=URL&fields=VARIANT_OPTION_CHOICE_NAMES',undefined,'GET')).product,id);
  if(!preview(p)||reviewKey(p)!==reviewKey(JSON.parse(row.snapshot_json)))return json({error:'Product changed; refresh after administrative review'},409);
@@ -45,15 +46,17 @@ export async function wixCart(req:Request,db:AuthDB,c:WixConfig,actor:string){
  }
  const v=publicVariants(cache.get(id)).find((v:any)=>v.id===item.catalogReference.options.variantId);
  if(!v?.available)return json({error:'Selected variant unavailable'},409);
+ expectedSubtotal+=v.price_pesewas*item.quantity;
  }
  const result=await wix(c,'/ecom/v2/carts',{cart:{settings:{demoOverride:true,manualPaymentDisabled:true}},catalogItems:items});
  const cart=result.cart;
  if(cart?.demo!==true||cart?.orderPlaced===true||cart.businessInfo?.currencyCode!=='GHS'||!Array.isArray(cart.lineItems)||cart.lineItems.length!==items.length)return json({error:'Wix cart requires review; no checkout started'},409);
  if(d.estimate===true){
- if(!uuid(cart.id)||cart.settings?.demoOverride!==true)return json({error:'Demo cart not confirmed'},409);
+ if(!uuid(cart.id)||cart.settings?.demoOverride!==true||!matchesCart(cart,items)||money(cart.subtotal?.amount)!==expectedSubtotal)return json({error:'Demo cart not confirmed'},409);
  const estimate=await wix(c,'/ecom/v2/carts/'+cart.id+'/estimate',{refreshCart:true,calculateDelivery:true,calculateTax:true,calculateAdditionalFees:true,validationConfig:'CHECKOUT_VALIDATIONS'});
- const subtotal=money(cart.subtotal?.amount);
- const reconciled=subtotal===null?null:reconcileEstimate(estimate.summary,subtotal);
+ const updated=estimate.cart,summary=estimate.summary;
+ const valid=updated?.id===cart.id&&updated.demo===true&&updated.orderPlaced!==true&&updated.businessInfo?.currencyCode==='GHS'&&matchesCart(updated,items)&&summary?.cartId===cart.id&&typeof updated.revision==='string'&&summary.cartRevision===updated.revision&&money(updated.subtotal?.amount)===expectedSubtotal&&[summary.violations,summary.spiViolations].every(v=>v===undefined||(Array.isArray(v)&&v.length===0));
+ const reconciled=valid?reconcileEstimate(summary,expectedSubtotal):null;
  return json({ok:true,demo:true,diagnostic_only:true,components_reconciled:!!reconciled,message:'Destination not verified; no payable estimate or order created.'});
  }
  return json({ok:true,demo:true,line_count:cart.lineItems.length,subtotal:cart.subtotal?.amount??null,message:'Demo cart created. Quantities and shipping still require checkout validation. No payment or order initiated.'});
