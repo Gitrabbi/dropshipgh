@@ -1,3 +1,4 @@
+import {useWixLines} from './WixBasket';
 import {RetailOrders} from './RetailOrders';
 import {CustomerAddresses} from './CustomerAddresses';
 import {PaymentWorkspace} from './PaymentWorkspace';
@@ -11,6 +12,11 @@ type Draft={id:string;status:string;estimated_total_pesewas:number;created_at:st
 async function api<T>(path:string,payload?:unknown):Promise<T>{const r=await fetch(path,payload===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json().catch(()=>null);if(!r.ok||!d)throw Error(d?.error||'Checkout unavailable. Please try again.');return d;}
 const endpoint='/api/account/checkout';
 export function CheckoutPage(){
+ const wix=useWixLines();
+ if(wix.length)return <main className="section"><h1>Unified checkout</h1><p>Your cart includes Wix-managed products. Combined shipping and supplier fulfillment must be verified before payment. No items have been charged.</p><a className="primary" href="/cart">Return to cart</a></main>;
+ return <DirectCheckoutPage/>;
+}
+function DirectCheckoutPage(){
  const basket=useLiveBasket(),signature=JSON.stringify(basket.cart);
  const [addresses,A]=useState<Address[]>([]),[addressId,AI]=useState(''),[services,S]=useState<Delivery[]>([]),[deliveryId,DI]=useState(''),[preview,P]=useState<Preview|null>(null),[drafts,D]=useState<Draft[]>([]),[busy,B]=useState(false),[loading,L]=useState(true),[error,E]=useState(''),[notice,N]=useState(''),[requestKey,K]=useState(''),[editor,ED]=useState(false),[ready,R]=useState(false),[serviceLoading,SL]=useState(false),[step,STEP]=useState(1),[history,H]=useState(false),[reviewVersion,RV]=useState(0),[reviewedSignature,RS]=useState(''),[reviewLoading,RL]=useState(false),[payment,PM]=useState<{quote_id:string;amount_pesewas:number}|null>(null);
  const lock=useRef(false);
