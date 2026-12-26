@@ -1,5 +1,6 @@
 import type {AuthDB} from './auth';
-export function publicVariants(p:any){
+export type PublicWixVariant={id:string;label:string;price_pesewas:number;available:boolean};
+export function publicVariants(p:any):PublicWixVariant[]{
  if(!Array.isArray(p?.variants))return [];
  return p.variants.flatMap((v:any)=>{
  const price=Math.round(Number(v.price?.actualPrice?.amount)*100);
