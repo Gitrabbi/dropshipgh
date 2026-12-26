@@ -1,17 +1,16 @@
+import {basketEvent,readBasket,updateBasket,wixLines} from './unified-basket';
 import {useEffect,useState} from 'react';
 export type WixVariant={id:string;label:string;price_pesewas:number;available:boolean};
 export type WixProduct={id:string;name:string;price_pesewas:number;images:string[];variant_count:number;variants:WixVariant[]};
 type Line={productId:string;variantId:string;quantity:number};
-const key='dropshipgh-wix-basket-v1';
-const id=(x:unknown)=>typeof x==='string'&&/^[0-9a-f-]{36}$/i.test(x);
-function read():Line[]{try{const x=JSON.parse(localStorage.getItem(key)||'[]');return Array.isArray(x)?x.filter(l=>l&&id(l.productId)&&id(l.variantId)&&Number.isInteger(l.quantity)&&l.quantity>=1&&l.quantity<=99).slice(0,100):[];}catch{return [];}}
-function write(lines:Line[]){localStorage.setItem(key,JSON.stringify(lines));window.dispatchEvent(new Event('wix-basket-change'));}
-export function useWixLines(){const [lines,L]=useState(read);useEffect(()=>{const sync=()=>L(read());window.addEventListener('wix-basket-change',sync);window.addEventListener('storage',sync);return()=>{window.removeEventListener('wix-basket-change',sync);window.removeEventListener('storage',sync);};},[]);return lines;}
+function read():Line[]{return wixLines(readBasket());}
+function write(lines:Line[]){updateBasket(s=>({...s,lines:[...s.lines.filter(l=>l.source==='direct'),...lines.map(l=>({...l,source:'wix' as const}))]}));}
+export function useWixLines(){const [lines,L]=useState(read);useEffect(()=>{const sync=()=>L(read());window.addEventListener(basketEvent,sync);window.addEventListener('storage',sync);return()=>{window.removeEventListener(basketEvent,sync);window.removeEventListener('storage',sync);};},[]);return lines;}
 export function WixSelect({product:p}:{product:WixProduct}){
  const [selected,S]=useState(''),[quantity,Q]=useState(1),[message,M]=useState('');
  const v=p.variants?.find(v=>v.id===selected);
- function add(){if(!v?.available)return;try{const lines=read(),existing=lines.find(l=>l.productId===p.id&&l.variantId===v.id);if(existing){existing.quantity=Math.min(99,existing.quantity+quantity);}else{if(lines.length>=100)throw Error();lines.push({productId:p.id,variantId:v.id,quantity});}write(lines);M('Saved to Wix basket for review.');}catch{M('Unable to save basket.');}}
- return <div><label>Variant<select value={selected} onChange={e=>{S(e.target.value);M('');}}><option value="">Select variant</option>{(p.variants||[]).map(v=><option key={v.id} value={v.id} disabled={!v.available}>{v.label} · GH₵{(v.price_pesewas/100).toFixed(2)}{v.available?'':' · Unavailable'}</option>)}</select></label><label>Quantity<input type="number" min={1} max={99} value={quantity} onChange={e=>Q(Math.max(1,Math.min(99,Math.trunc(Number(e.target.value)||1))))}/></label><button className="secondary" disabled={!v?.available} onClick={add}>Add to basket for review</button><p role="status">{message}</p></div>;
+ function add(){if(!v?.available)return;try{const lines=read(),existing=lines.find(l=>l.productId===p.id&&l.variantId===v.id);if(existing){existing.quantity=Math.min(99,existing.quantity+quantity);}else{if(lines.length>=100)throw Error();lines.push({productId:p.id,variantId:v.id,quantity});}write(lines);M('Added to your shopping cart.');}catch{M('Unable to save basket.');}}
+ return <div><label>Variant<select value={selected} onChange={e=>{S(e.target.value);M('');}}><option value="">Select variant</option>{(p.variants||[]).map(v=><option key={v.id} value={v.id} disabled={!v.available}>{v.label} · GH₵{(v.price_pesewas/100).toFixed(2)}{v.available?'':' · Unavailable'}</option>)}</select></label><label>Quantity<input type="number" min={1} max={99} value={quantity} onChange={e=>Q(Math.max(1,Math.min(99,Math.trunc(Number(e.target.value)||1))))}/></label><button className="secondary" disabled={!v?.available} onClick={add}>Add to cart</button><p role="status">{message}</p></div>;
 }
 export function WixBasketCount(){const lines=useWixLines();return <a href="/cart">Wix items ({lines.reduce((n,l)=>n+l.quantity,0)})</a>;}
 export function WixBasketReview(){const lines=useWixLines(),[products,P]=useState<WixProduct[]>([]),[status,S]=useState('Checking Wix availability…'),[retry,R]=useState(0),[error,E]=useState(''),[busy,B]=useState(false),[result,T]=useState('');
