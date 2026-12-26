@@ -1,5 +1,5 @@
 import {rate,type AuthDB} from './auth';
-export interface WixConfig {WIX_ENABLED?:string;WIX_API_KEY?:string;WIX_SITE_ID?:string}
+export interface WixConfig {WIX_DEMO_CHECKOUT_ENABLED?:string;WIX_DEMO_CHECKOUT_HOST?:string;WIX_ENABLED?:string;WIX_API_KEY?:string;WIX_SITE_ID?:string}
 const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 export function wixStatus(c:WixConfig){
  const enabled=c.WIX_ENABLED?.trim().toLowerCase()==='true';

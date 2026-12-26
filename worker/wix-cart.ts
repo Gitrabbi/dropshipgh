@@ -14,11 +14,21 @@ export function cartItems(lines:any){
  return {catalogReference:{catalogItemId:l.productId,appId:'215238eb-22a5-4c36-9e7b-e7c08025e04e',options:{variantId:l.variantId}},quantity:l.quantity};
  });
 }
+export function safeCheckoutUrl(value:unknown,host:string){
+ if(typeof value!=='string'||!host)return null;
+ try{const u=new URL(value);return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&u.hostname===host.toLowerCase()&&u.pathname!=='/'?u.href:null;}catch{return null;}
+}
+export function matchesCart(cart:any,items:ReturnType<typeof cartItems>){
+ if(!Array.isArray(cart?.lineItems)||cart.lineItems.length!==items.length)return false;
+ return items.every(i=>cart.lineItems.filter((l:any)=>l.source?.catalogReference?.catalogItemId===i.catalogReference.catalogItemId&&l.source?.catalogReference?.appId===i.catalogReference.appId&&l.source?.catalogReference?.options?.variantId===i.catalogReference.options.variantId&&l.quantityInfo?.requestedQuantity===i.quantity&&l.quantityInfo?.quantity===i.quantity).length===1);
+}
 export async function wixCart(req:Request,db:AuthDB,c:WixConfig,actor:string){
  if(req.method!=='POST')return json({error:'Method not allowed'},405);
  if(req.headers.get('Origin')!==new URL(req.url).origin)return json({error:'Origin not allowed'},403);
  if(!wixStatus(c).configured)return json({error:'Wix unavailable'},409);
  const d=await body(req);if(!d)return json({error:'Invalid request'},400);
+ const checkout=d.checkout===true;
+ if(checkout&&(c.WIX_DEMO_CHECKOUT_ENABLED?.trim()!=='true'||!c.WIX_DEMO_CHECKOUT_HOST?.trim()))return json({error:'Hosted demo checkout is not enabled'},409);
  let items:ReturnType<typeof cartItems>;try{items=cartItems(d.lines);}catch(e){return json({error:String(e)},400);}
  if(!await rate(db,'wix:cart:'+actor,5))return json({error:'Try again later'},429);
  const site=c.WIX_SITE_ID!.trim(),cache=new Map<string,any>();
@@ -38,6 +48,13 @@ export async function wixCart(req:Request,db:AuthDB,c:WixConfig,actor:string){
  const result=await wix(c,'/ecom/v2/carts',{cart:{settings:{demoOverride:true,manualPaymentDisabled:true}},catalogItems:items});
  const cart=result.cart;
  if(cart?.demo!==true||cart?.orderPlaced===true||cart.businessInfo?.currencyCode!=='GHS'||!Array.isArray(cart.lineItems)||cart.lineItems.length!==items.length)return json({error:'Wix cart requires review; no checkout started'},409);
+ if(checkout){
+ if(!uuid(cart.id)||!matchesCart(cart,items)||cart.settings?.demoOverride!==true)return json({error:'Wix did not confirm exact quantities and permanent demo mode'},409);
+ const response=await wix(c,'/ecom/v2/carts/'+cart.id+'/get-checkout-url',{});
+ const url=safeCheckoutUrl(response.checkoutUrl,c.WIX_DEMO_CHECKOUT_HOST!.trim());
+ if(!url)return json({error:'Checkout destination not approved'},409);
+ return json({ok:true,demo:true,checkout_url:url,message:'Demo checkout ready. No real payment.'});
+ }
  return json({ok:true,demo:true,line_count:cart.lineItems.length,subtotal:cart.subtotal?.amount??null,message:'Demo cart created. Quantities and shipping still require checkout validation. No payment or order initiated.'});
  }catch{return json({error:'Wix cart validation unavailable; no checkout started'},502);}
 }
