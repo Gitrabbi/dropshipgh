@@ -1,3 +1,6 @@
+import {cartItems} from './wix-cart';
+import {publicVariants,preview} from './wix-public';
+import {wixStatus,type WixConfig} from './wix-connection';
 import {groupSellerLines} from './seller-groups';
 import {body,rate,type AuthDB} from './auth';
 import type {CJConfig} from './cj-connection';
@@ -26,7 +29,7 @@ export function normalizeCart(raw:unknown):Line[]|null{
  for(const v of raw){if(!v||!valid(v.slug)||!valid(v.offerId)||!Number.isInteger(v.quantity)||v.quantity<1||v.quantity>99||seen.has(v.offerId))return null;seen.add(v.offerId);lines.push({slug:v.slug,offerId:v.offerId,quantity:v.quantity});}
  return lines;
 }
-export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentConfig&CJConfig={}){
+export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentConfig&CJConfig&WixConfig={}){
  if(req.method==='GET'){
  const rows=await db.prepare('SELECT id,status,estimated_total_pesewas,created_at,expires_at FROM checkout_preparations WHERE customer_id=? ORDER BY created_at DESC,id LIMIT 25').bind(user).all();
  return json({data:rows.results,payment_enabled:false});
@@ -40,13 +43,17 @@ export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentC
  const row=await db.prepare("UPDATE checkout_preparations SET status='cancelled' WHERE id=? AND customer_id=? AND status='draft' AND NOT EXISTS(SELECT 1 FROM payment_quotes q JOIN payment_transactions t ON t.quote_id=q.id WHERE q.checkout_id=checkout_preparations.id) RETURNING id").bind(d.id,user).first();return row?json({cancelled:true}):json({error:'Draft unavailable'},404);
  }
  if(d.action!=='preview'&&d.action!=='save'&&d.action!=='place')return json({error:'Invalid action'},400);
- const lines=normalizeCart(d.lines);if(!lines||!valid(d.address_id)||!valid(d.delivery_id))return json({error:'Choose 1–20 distinct cart items, a saved address and a delivery service'},400);
+ const mixed=Array.isArray(d.wix_lines)&&d.wix_lines.length>0;
+ if(d.wix_lines!==undefined&&!Array.isArray(d.wix_lines))return json({error:'Invalid Wix lines'},400);
+ if(mixed&&d.action!=='preview')return json({error:'Mixed checkout is review only'},409);
+ let wixItems:ReturnType<typeof cartItems>=[];if(mixed){try{wixItems=cartItems(d.wix_lines);}catch{return json({error:'Invalid Wix basket'},400);}}
+ const lines=mixed&&Array.isArray(d.lines)&&d.lines.length===0?[]:normalizeCart(d.lines);if(!lines||lines.length+wixItems.length>20||!valid(d.address_id)||!valid(d.delivery_id))return json({error:'Choose 1–20 distinct cart items, a saved address and a delivery service'},400);
  const address=await db.prepare('SELECT id,label,recipient,phone,region,locality,address,digital_address,revision FROM customer_addresses WHERE id=? AND user_id=?').bind(d.address_id,user).first<Address>();
  if(d.delivery_id==='request-review')return json({error:'Choose a configured delivery method before payment. Contact the store if your area is not covered.'},409);
  const delivery=await db.prepare('SELECT id,name,region,locality,method,fee_pesewas,min_days,max_days,pickup_address,revision FROM gh_delivery_options WHERE id=? AND active=1').bind(d.delivery_id).first<Delivery>();
  if(!address||!delivery||address.region!==delivery.region||(delivery.method==='delivery'&&address.locality.trim().toLowerCase()!==delivery.locality.trim().toLowerCase()))return json({error:'Select an active service matching your saved address region and locality'},409);
  // Supplier monitoring runs independently of customer checkout.
- const rows=await db.prepare("SELECT p.slug,p.name,v.label,s.id AS seller_id,s.name AS seller_name,o.id AS offer_id,o.price_pesewas,("+stockStatus+") AS stock_status,("+stockQuantity+") AS stock_quantity,o.source_region,(SELECT json_extract(e.inputs_json,'$.local_delivery') FROM cj_published_offers po JOIN cj_variant_pricing e ON e.import_id=po.import_id AND e.external_variant_id=po.external_variant_id WHERE po.offer_id=o.id) AS local_allowance"+joins+"WHERE "+eligible+" AND o.id IN ("+lines.map(()=>'?').join(',')+")").bind(...lines.map(l=>l.offerId)).all<Offer>();
+ const rows=lines.length?await db.prepare("SELECT p.slug,p.name,v.label,s.id AS seller_id,s.name AS seller_name,o.id AS offer_id,o.price_pesewas,("+stockStatus+") AS stock_status,("+stockQuantity+") AS stock_quantity,o.source_region,(SELECT json_extract(e.inputs_json,'$.local_delivery') FROM cj_published_offers po JOIN cj_variant_pricing e ON e.import_id=po.import_id AND e.external_variant_id=po.external_variant_id WHERE po.offer_id=o.id) AS local_allowance"+joins+"WHERE "+eligible+" AND o.id IN ("+lines.map(()=>'?').join(',')+")").bind(...lines.map(l=>l.offerId)).all<Offer>():{results:[] as Offer[]};
  const items=lines.map(l=>{const o=rows.results.find(x=>x.offer_id===l.offerId&&x.slug===l.slug);return { ...l,name:o?.name||l.slug,seller_id:o?.seller_id||'',seller_name:o?.seller_name||'',label:o?.label||'',unit_pesewas:o?.price_pesewas??null,line_pesewas:o?o.price_pesewas*l.quantity:null,stock:o?.stock_status||'unavailable',stock_quantity:o?.stock_quantity??null,source_region:o?.source_region||'',local_allowance:o?.local_allowance??null,blocker:orderBlocker(o,l.quantity),fulfilment_review:!!o&&o.stock_status!=='in_stock'};});
  const subtotal=items.reduce((n,x)=>n+(x.line_pesewas??0),0);
  // Domestic delivery uses configured shipment charges, net of embedded allowances.
@@ -58,6 +65,22 @@ export async function checkout(req:Request,db:AuthDB,user:string,config:PaymentC
  group.delivery_pesewas=shipmentCharge(delivery.fee_pesewas,group.items);
  }
  const local=groups.reduce((n,g)=>n+(g.delivery_pesewas??0),0);
+ if(mixed){
+ if(!wixStatus(config).configured)return json({error:'Wix catalogue unavailable'},409);
+ const wixLines=[];
+ for(const i of wixItems){
+ const id=i.catalogReference.catalogItemId;
+ const row=await db.prepare("SELECT snapshot_json FROM wix_inbound_products i WHERE site_id=? AND wix_product_id=? AND published=1 AND sync_status='verified' AND length(delivery_evidence)>=10 AND checked_at>=datetime('now','-24 hours') AND NOT EXISTS(SELECT 1 FROM wix_draft_sync m WHERE m.site_id=i.site_id AND m.wix_product_id=i.wix_product_id)").bind(config.WIX_SITE_ID!.trim(),id).first<{snapshot_json:string}>();
+ const p=row?JSON.parse(row.snapshot_json):null;
+ const v=preview(p)?publicVariants(p).find(v=>v.id===i.catalogReference.options.variantId):undefined;
+ if(!v?.available)return json({error:'A Wix variant is unavailable or unverified'},409);
+ wixLines.push({source:'wix',name:p.name,label:v.label,productId:id,variantId:v.id,quantity:i.quantity,unit_pesewas:v.price_pesewas,line_pesewas:v.price_pesewas*i.quantity});
+ }
+ if(items.some(x=>x.blocker))return json({error:'A direct supplier item is unavailable'},409);
+ const merchandise=subtotal+wixLines.reduce((n,l)=>n+l.line_pesewas,0);
+ if(!Number.isSafeInteger(merchandise)||merchandise>100000000000)return json({error:'Cart exceeds supported monetary range'},400);
+ return json({items:[...items.map(x=>({...x,source:'direct'})),...wixLines],subtotal_pesewas:merchandise,local_delivery_pesewas:local,wix_delivery_pesewas:null,estimated_total_pesewas:null,payment_enabled:false,local_delivery_pending:true,blockers:['Wix shipping, tax and supplier quantity confirmation pending'],address,delivery});
+ }
  const total=subtotal+local;
  if(!Number.isSafeInteger(total)||total>100000000000000)return json({error:'Cart exceeds supported monetary range'},400);
  const blockers=items.filter(x=>x.blocker).map(x=>x.name+': '+x.blocker);
