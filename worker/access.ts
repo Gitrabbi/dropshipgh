@@ -23,7 +23,7 @@ import {vendorListings} from './vendor-listings';
 import {sellerCentre} from './seller-centre';
 import {vendorApplications} from './vendor-applications';
 import {emailStatus,type EmailConfig} from './transactional-email';
-import {paymentAdmin,paymentCustomer,type PaymentConfig} from './paystack';
+import {paymentAdmin,paymentCustomer,paymentDiagnostics,type PaymentConfig} from './paystack';
 import {checkout} from './checkout';
 import {customerAccount} from './customer-account';
 import {monitorApi} from './cj-monitor';
@@ -166,6 +166,10 @@ export async function protectedApi(request:Request,db:AuthDB,path:string,enabled
  if(path==='/api/admin/email-status'&&request.method==='GET'){
  if(!permitted(p,'admin:overview'))return json({error:'Forbidden'},403);
  return json({...emailStatus(cjConfig),note:'Configuration check only; delivery requires a real verification request.'});
+ }
+ if(path==='/api/admin/payment-diagnostics'){
+ if(!permitted(p,'admin:overview'))return json({error:'Forbidden'},403);
+ return paymentDiagnostics(request,db,cjConfig,p.user.id);
  }
  if(path==='/api/admin/payments'){
  if(!permitted(p,'admin:overview'))return json({error:'Forbidden'},403);
