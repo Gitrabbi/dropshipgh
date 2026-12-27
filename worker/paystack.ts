@@ -1,21 +1,65 @@
 import {body,rate,type AuthDB} from './auth';
 import {eligible,joins,stockStatus,stockQuantity} from './catalogue-eligibility';
-export interface PaymentConfig {PAYSTACK_ENABLED?:string;PAYSTACK_SECRET_KEY?:string}
+export interface PaymentConfig {PAYSTACK_ENABLED?:string|boolean;PAYSTACK_SECRET_KEY?:string}
 const json=(d:unknown,status=200)=>new Response(JSON.stringify(d),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const now=()=>Math.floor(Date.now()/1000);
 const valid=(v:unknown):v is string=>typeof v==='string'&&/^[a-zA-Z0-9-]{1,100}$/.test(v);
+type FlagStatus='enabled'|'disabled'|'missing'|'invalid';
+type KeyStatus='configured'|'missing_key'|'live_key_refused'|'invalid_key';
+function flagStatus(value:unknown):FlagStatus{
+ if(value===undefined||value===null||value==='')return 'missing';
+ if(value===true||value===false)return value?'enabled':'disabled';
+ if(typeof value!=='string')return 'invalid';
+ const flag=value.trim().toLowerCase();
+ return flag==='true'?'enabled':flag==='false'?'disabled':flag===''?'missing':'invalid';
+}
+function keyStatus(value:unknown):KeyStatus{
+ if(value===undefined||value===null||value==='')return 'missing_key';
+ if(typeof value!=='string')return 'invalid_key';
+ const key=value.trim();
+ if(!key)return 'missing_key';
+ if(key.startsWith('sk_live_'))return 'live_key_refused';
+ return /^sk_test_[A-Za-z0-9]+$/.test(key)?'configured':'invalid_key';
+}
 export function testPaymentStatus(c:PaymentConfig){
- const flag=(c.PAYSTACK_ENABLED||'').trim().toLowerCase();
- const key=(c.PAYSTACK_SECRET_KEY||'').trim();
- if(flag!=='true')return 'disabled' as const;
- if(!key)return 'missing_key' as const;
- if(key.startsWith('sk_live_'))return 'live_key_refused' as const;
- if(!/^sk_test_[A-Za-z0-9]+$/.test(key))return 'invalid_key' as const;
- return 'configured' as const;
+ return flagStatus(c.PAYSTACK_ENABLED)==='enabled'?keyStatus(c.PAYSTACK_SECRET_KEY):'disabled' as const;
 }
 export const testPaymentsEnabled=(c:PaymentConfig)=>testPaymentStatus(c)==='configured';
+// Only derived classifications leave the Worker. Never return the key, flag value,
+// provider response body, headers, or exception details.
+export function paymentConfiguration(c:PaymentConfig){
+ const flag=flagStatus(c.PAYSTACK_ENABLED),key=keyStatus(c.PAYSTACK_SECRET_KEY);
+ const enabled=testPaymentsEnabled(c);
+ const flag_detail=({enabled:'Test payment flag enabled.',disabled:'PAYSTACK_ENABLED is false. Set it to true in the deployed Worker runtime to allow test checkout.',missing:'PAYSTACK_ENABLED is missing from the deployed Worker runtime. Add it as a Text variable set to true.',invalid:'PAYSTACK_ENABLED is not a supported boolean. Use the Text value true or false.'})[flag];
+ const key_detail=({configured:'Test secret key format accepted; provider authorization not yet verified.',missing_key:'PAYSTACK_SECRET_KEY is missing or empty in the deployed Worker runtime. Add it as a Secret.',live_key_refused:'Live secret key refused. Replace it with a Paystack test secret key.',invalid_key:'PAYSTACK_SECRET_KEY has an invalid format. Use the test secret key, not the public key or a quoted value.'})[key];
+ return {mode:'test' as const,enabled,flag,key,flag_detail,key_detail};
+}
+type ProviderCheck='not_checked'|'skipped'|'verified'|'authorization_rejected'|'rate_limited'|'provider_error'|'network_error'|'unexpected_response';
+export async function checkTestProvider(c:PaymentConfig):Promise<ProviderCheck>{
+ if(!testPaymentsEnabled(c))return 'skipped';
+ try{
+ // Read-only endpoint, no customer transaction details, no payment initialization.
+ const r=await fetch('https://api.paystack.co/transaction/totals',{method:'GET',headers:{Authorization:'Bearer '+c.PAYSTACK_SECRET_KEY!.trim()},redirect:'manual',signal:AbortSignal.timeout(10000)});
+ if(r.status===401||r.status===403){await r.body?.cancel();return 'authorization_rejected';}
+ if(r.status===429){await r.body?.cancel();return 'rate_limited';}
+ if(r.status>=300&&r.status<400){await r.body?.cancel();return 'unexpected_response';}
+ if(!r.ok){await r.body?.cancel();return 'provider_error';}
+ const d:unknown=await r.json().catch(()=>null);
+ return !!d&&typeof d==='object'&&'status' in d&&d.status===true&&'data' in d&&!!d.data&&typeof d.data==='object'?'verified':'unexpected_response';
+ }catch{return 'network_error';}
+}
+export async function paymentDiagnostics(req:Request,db:AuthDB,c:PaymentConfig,actor:string){
+ const config=paymentConfiguration(c);
+ if(req.method==='GET')return json({...config,provider:'not_checked',checked_at:new Date().toISOString()});
+ if(req.method!=='POST')return json({error:'Method not allowed'},405);
+ if(req.headers.get('Origin')!==new URL(req.url).origin)return json({error:'Origin not allowed'},403);
+ if(!await rate(db,'paystack:diagnostic:'+actor,5))return json({error:'Too many diagnostic requests. Retry later.'},429);
+ const provider=await checkTestProvider(c);
+ return json({...config,provider,checked_at:new Date().toISOString()});
+}
 type Tx={reference:string;quote_id:string;amount_pesewas:number;status:string;authorization_url:string|null;provider_id:string|null;customer_id:string;expires_at:number};
 async function provider(c:PaymentConfig,path:string,payload?:unknown){
+ if(!testPaymentsEnabled(c))throw Error('Test payment configuration unavailable');
  const r=await fetch('https://api.paystack.co'+path,{method:payload?'POST':'GET',headers:{Authorization:'Bearer '+c.PAYSTACK_SECRET_KEY?.trim(),'Content-Type':'application/json'},...(payload?{body:JSON.stringify(payload)}:{}),redirect:'manual',signal:AbortSignal.timeout(20000)});
  if(r.status>=300&&r.status<400)throw Error('Paystack redirect refused');
  const d=await r.json() as {status?:boolean;data?:any};if(!r.ok||d.status!==true||!d.data)throw Error('Paystack request could not be confirmed');return d.data;
