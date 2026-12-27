@@ -14,8 +14,8 @@ export async function wixOrderAudit(req:Request,db:AuthDB,c:WixConfig,actor:stri
  const site=c.WIX_SITE_ID?.trim()||'';
  if(!wixStatus(c).configured)return json({error:'Wix configuration incomplete'},409);
  if(req.method==='GET'){
- const rows=await db.prepare("SELECT order_id,status,payment_status,fulfillment_status,line_count,observed_at FROM wix_order_observations WHERE site_id=? ORDER BY observed_at DESC LIMIT 100").bind(site).all();
- return json({data:rows.results,live_sales_enabled:false});
+ const rows=await db.prepare("SELECT order_id,status,payment_status,fulfillment_status,line_count,lines_json,observed_at FROM wix_order_observations WHERE site_id=? ORDER BY observed_at DESC LIMIT 100").bind(site).all();
+ return json({data:rows.results.map((row:any)=>{const {lines_json,...rest}=row;return {...rest,lines:JSON.parse(lines_json)};}),live_sales_enabled:false});
  }
  if(req.method!=='POST')return json({error:'Method not allowed'},405);
  if(req.headers.get('Origin')!==new URL(req.url).origin)return json({error:'Origin not allowed'},403);
